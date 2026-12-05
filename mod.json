@@ -1,0 +1,78 @@
+{
+	"geode": "6.1.0",
+	"gd": {
+		"win": "2.2091",
+		"android": "2.2091",
+		"mac": "2.2091",
+		"ios": "2.2091"
+	},
+	"id": "buffy.live-editor",
+	"name": "Live Editor",
+	"version": "v1.4.0",
+	"developer": "Buffy",
+	"description": "Build levels together in real time. Named rooms, private password rooms, a double-click relay launcher - and it updates itself from the relay.",
+	"tags": [
+		"editor",
+		"online",
+		"enhancement",
+		"utility"
+	],
+	"settings": {
+		"server-title": {
+			"type": "title",
+			"name": "Relay server"
+		},
+		"server-url": {
+			"type": "string",
+			"name": "Relay server URL",
+			"description": "Address of the Live Editor relay. One person runs it: double-click Start Relay (shipped next to the mod download; source in server/server.js) on a PC with Node.js 18+. Type just 192.168.1.20:3004 - the mod fills in http:// and the port. Everyone in a session must use the same relay.",
+			"default": "http://127.0.0.1:3004"
+		},
+		"display-name": {
+			"type": "string",
+			"name": "Display name",
+			"description": "The name other players see next to your cursor. Leave empty to have one picked for you.",
+			"default": "",
+			"filter": "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 _-"
+		},
+		"sync-title": {
+			"type": "title",
+			"name": "Syncing"
+		},
+		"edit-throttle": {
+			"type": "float",
+			"name": "Edit settle delay",
+			"description": "How long to wait after you stop moving an object before the others see it. Lower is more responsive, but sends more data while dragging.",
+			"default": 0.2,
+			"min": 0.05,
+			"max": 1.0,
+			"control": {
+				"slider": true,
+				"slider-step": 0.05,
+				"arrows": true,
+				"arrow-step": 0.05
+			}
+		},
+		"deep-sync": {
+			"type": "bool",
+			"name": "Sync object property edits",
+			"description": "Periodically checks objects for changes that don't move them, such as trigger settings, colours and groups. Costs a little performance on very large levels.",
+			"default": true
+		},
+		"show-cursors": {
+			"type": "bool",
+			"name": "Show other players' cursors",
+			"default": true
+		},
+		"update-title": {
+			"type": "title",
+			"name": "Updates"
+		},
+		"auto-update": {
+			"type": "bool",
+			"name": "Install updates automatically",
+			"description": "The relay also serves the newest version of the mod. When one is available it is downloaded, checked against its SHA-256, and installed for the next time you start the game. Turn this off to keep exactly the version you installed.",
+			"default": true
+		}
+	}
+}

@@ -1,0 +1,14 @@
+{
+  "name": "live-editor-relay",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Dependency-free HTTP relay for the Live Editor Geometry Dash mod",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

@@ -1,0 +1,633 @@
+// Portable tests for the protocol core. These do not need Geode, GD or any
+// third party dependency, so they can be run on any machine with a C++20
+// compiler:
+//
+//     tests/run.sh
+//
+#include "../src/core/Protocol.hpp"
+#include "../src/core/Json.hpp"
+#include "../src/core/Net.hpp"
+#include "../src/core/UiLayout.hpp"
+#include "../src/core/Update.hpp"
+
+#include <cmath>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+using namespace liveedit;
+using namespace liveedit::proto;
+
+static int g_failures = 0;
+static int g_checks = 0;
+
+#define CHECK(cond)                                                              \
+    do {                                                                         \
+        ++g_checks;                                                              \
+        if (!(cond)) {                                                           \
+            ++g_failures;                                                        \
+            std::printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond);          \
+        }                                                                        \
+    } while (0)
+
+#define CHECK_EQ(a, b)                                                           \
+    do {                                                                         \
+        ++g_checks;                                                              \
+        auto const& _left = (a);                                                 \
+        auto const& _right = (b);                                                \
+        if (!(_left == _right)) {                                                \
+            ++g_failures;                                                        \
+            std::printf("FAIL %s:%d  %s == %s\n", __FILE__, __LINE__, #a, #b);   \
+        }                                                                        \
+    } while (0)
+
+static void testJsonBasics() {
+    auto parsed = Json::parse(R"({"a":1,"b":[true,false,null,"x"],"c":{"d":-2.5}})");
+    CHECK(parsed.has_value());
+    CHECK(parsed->isObject());
+    CHECK_EQ(parsed->find("a")->asInt(), 1);
+    CHECK_EQ(parsed->find("b")->items().size(), size_t(4));
+    CHECK_EQ(parsed->find("b")->items()[0].asBool(), true);
+    CHECK(parsed->find("b")->items()[2].isNull());
+    CHECK_EQ(parsed->find("c")->find("d")->asNumber(), -2.5);
+
+    // Missing keys never throw.
+    CHECK(!parsed->has("zzz"));
+    CHECK_EQ(parsed->find("a")->asString("fallback"), std::string("fallback"));
+}
+
+static void testJsonEscapes() {
+    std::string source = R"({"name":"he said \"hi\"\n\ttabbed","unicode":"caf\u00e9","emoji":"\ud83d\ude00","slash":"a\/b"})";
+    auto parsed = Json::parse(source);
+    CHECK(parsed.has_value());
+    CHECK_EQ(parsed->find("name")->asString(), std::string("he said \"hi\"\n\ttabbed"));
+    CHECK_EQ(parsed->find("unicode")->asString(), std::string("caf\xc3\xa9"));
+    CHECK_EQ(parsed->find("emoji")->asString(), std::string("\xf0\x9f\x98\x80"));
+    CHECK_EQ(parsed->find("slash")->asString(), std::string("a/b"));
+
+    // Round trip through dump/parse keeps the text intact.
+    Json rebuilt = Json::object();
+    rebuilt.set("name", parsed->find("name")->asString());
+    rebuilt.set("unicode", parsed->find("unicode")->asString());
+    auto reparsed = Json::parse(rebuilt.dump());
+    CHECK(reparsed.has_value());
+    CHECK_EQ(reparsed->find("unicode")->asString(), std::string("caf\xc3\xa9"));
+    CHECK_EQ(reparsed->find("name")->asString(), parsed->find("name")->asString());
+}
+
+static void testJsonNumbersAndIds() {
+    // 64 bit ids have to survive a dump/parse cycle exactly (ids stay < 2^53).
+    ObjectId big = makeObjectId(1023, 0xFFFFFFFEu);
+    CHECK(big > 0xFFFFFFFFull);
+
+    Json json = Json::object();
+    json.set("id", big);
+    json.set("x", 12.5);
+    json.set("y", -3.25);
+
+    auto parsed = Json::parse(json.dump());
+    CHECK(parsed.has_value());
+    CHECK_EQ(parsed->find("id")->asUint(), big);
+    CHECK_EQ(parsed->find("x")->asNumber(), 12.5);
+    CHECK_EQ(parsed->find("y")->asNumber(), -3.25);
+
+    // No scientific notation or trailing decimals for whole numbers.
+    Json whole = Json::object();
+    whole.set("id", uint64_t(4294967297ull));
+    CHECK_EQ(whole.dump(), std::string(R"({"id":4294967297})"));
+}
+
+static void testJsonErrors() {
+    std::string error;
+    CHECK(!Json::parse("{", &error).has_value());
+    CHECK(!error.empty());
+    CHECK(!Json::parse("{\"a\":}", &error).has_value());
+    CHECK(!Json::parse("[1,2,]", &error).has_value());
+    CHECK(!Json::parse("{\"a\":1} trailing", &error).has_value());
+    CHECK(!Json::parse("", &error).has_value());
+    CHECK(!Json::parse("nul", &error).has_value());
+
+    // Empty containers parse fine.
+    auto empty = Json::parse("{}");
+    CHECK(empty.has_value() && empty->isObject() && empty->size() == 0);
+    auto emptyArray = Json::parse("[]");
+    CHECK(emptyArray.has_value() && emptyArray->isArray() && emptyArray->size() == 0);
+}
+
+static void testProtocolRoundTrip() {
+    std::vector<SnapshotEntry> objects = {
+        {makeObjectId(1, 1), "1,15,2,15,3,0;", 0},
+        {makeObjectId(1, 2), "1,30,2,45,32,1.5;", 2},
+    };
+
+    auto add = makeAdd(objects);
+    CHECK_EQ(add.find("type")->asString(), std::string("add"));
+    auto addEvent = parseEvent(add);
+    CHECK(addEvent.type == EventType::Add);
+    CHECK_EQ(addEvent.objects.size(), size_t(2));
+    CHECK_EQ(addEvent.objects[0].id, objects[0].id);
+    CHECK_EQ(addEvent.objects[0].data, objects[0].data);
+    CHECK_EQ(addEvent.objects[1].layer, 2);
+    CHECK_EQ(addEvent.objects[1].data, objects[1].data);
+
+    Transform transform;
+    transform.id = makeObjectId(7, 42);
+    transform.x = 123.5;
+    transform.y = -10.25;
+    transform.rotation = 45.f;
+    transform.scaleX = 1.5f;
+    transform.scaleY = 0.75f;
+    transform.flipX = true;
+    transform.flipY = false;
+    transform.layer = 3;
+
+    auto moveEvent = parseEvent(makeMove(transform));
+    CHECK(moveEvent.type == EventType::Move);
+    CHECK_EQ(moveEvent.transform.id, transform.id);
+    CHECK_EQ(moveEvent.transform.x, 123.5);
+    CHECK_EQ(moveEvent.transform.y, -10.25);
+    CHECK_EQ(moveEvent.transform.rotation, 45.f);
+    CHECK_EQ(moveEvent.transform.scaleX, 1.5f);
+    CHECK_EQ(moveEvent.transform.scaleY, 0.75f);
+    CHECK_EQ(moveEvent.transform.flipX, true);
+    CHECK_EQ(moveEvent.transform.flipY, false);
+    CHECK_EQ(moveEvent.transform.layer, 3);
+
+    auto replaceEvent = parseEvent(makeReplace({makeObjectId(2, 9), "1,60,2,60;", 1}));
+    CHECK(replaceEvent.type == EventType::Replace);
+    CHECK_EQ(replaceEvent.replace.id, makeObjectId(2, 9));
+    CHECK_EQ(replaceEvent.replace.data, std::string("1,60,2,60;"));
+    CHECK_EQ(replaceEvent.replace.layer, 1);
+
+    auto removeEvent = parseEvent(makeRemove({makeObjectId(3, 1), makeObjectId(3, 2)}));
+    CHECK(removeEvent.type == EventType::Remove);
+    CHECK_EQ(removeEvent.ids.size(), size_t(2));
+    CHECK_EQ(removeEvent.ids[1], makeObjectId(3, 2));
+
+    auto cursorEvent = parseEvent(makeCursor(1.5, -2.5));
+    CHECK(cursorEvent.type == EventType::Cursor);
+    CHECK_EQ(cursorEvent.x, 1.5);
+    CHECK_EQ(cursorEvent.y, -2.5);
+
+    auto hello = parseEvent(makeHello());
+    CHECK(hello.type == EventType::Hello);
+}
+
+static void testProtocolCorruptInput() {
+    // Anything the relay throws at us must be ignored, never crash.
+    CHECK(parseEvent(Json()).type == EventType::Unknown);
+    CHECK(parseEvent(Json::parse("\"hello\"").value()).type == EventType::Unknown);
+
+    auto brokenAdd = Json::parse(R"({"type":"add","objects":[["x"],"nope",[1,2,3]]})").value();
+    auto event = parseEvent(brokenAdd);
+    CHECK(event.type == EventType::Add);
+    CHECK_EQ(event.objects.size(), size_t(3));
+    CHECK_EQ(event.objects[1].id, ObjectId(0));
+
+    std::string error;
+    CHECK(!parseAck(Json::parse(R"({"ok":false,"error":"room is full"})").value(), error));
+    CHECK_EQ(error, std::string("room is full"));
+    CHECK(parseAck(Json::parse(R"({"ok":true})").value(), error));
+}
+
+static void testRoomInfo() {
+    auto json = Json::parse(R"({
+        "ok": true, "code": "ABCD", "token": "abc123", "clientId": 2, "seq": 17,
+        "members": [
+            {"id": 1, "name": "Host", "color": 16711680},
+            {"id": 2, "name": "Friend", "color": 65280}
+        ]
+    })").value();
+
+    auto info = parseRoomInfo(json);
+    CHECK(info.ok);
+    CHECK_EQ(info.code, std::string("ABCD"));
+    CHECK_EQ(info.token, std::string("abc123"));
+    CHECK_EQ(info.clientId, 2);
+    CHECK_EQ(info.seq, int64_t(17));
+    CHECK_EQ(info.members.size(), size_t(2));
+    CHECK_EQ(info.members[0].name, std::string("Host"));
+    CHECK_EQ(info.members[1].color, uint32_t(65280));
+
+    auto refused = parseRoomInfo(Json::parse(R"({"ok":false,"error":"No such room"})").value());
+    CHECK(!refused.ok);
+    CHECK_EQ(refused.error, std::string("No such room"));
+
+    auto garbage = parseRoomInfo(Json::parse(R"({"ok":true})").value());
+    CHECK(!garbage.ok);
+}
+
+static void testPollParsing() {
+    auto json = Json::parse(R"({
+        "ok": true, "seq": 9,
+        "events": [
+            {"seq": 8, "type": "cursor", "from": 1, "x": 10, "y": 20},
+            {"seq": 9, "type": "remove", "from": 1, "ids": [4294967297]}
+        ],
+        "members": [{"id": 1, "name": "Host", "color": 255}]
+    })").value();
+
+    auto poll = parsePoll(json);
+    CHECK(poll.ok);
+    CHECK_EQ(poll.seq, int64_t(9));
+    CHECK_EQ(poll.events.size(), size_t(2));
+    CHECK(poll.events[0].type == EventType::Cursor);
+    CHECK_EQ(poll.events[0].from, 1);
+    CHECK_EQ(poll.events[1].ids[0], ObjectId(4294967297ull));
+    CHECK_EQ(poll.members.size(), size_t(1));
+
+    auto resetPoll = parsePoll(Json::parse(R"({"ok":true,"seq":3,"reset":true,"events":[]})").value());
+    CHECK(resetPoll.ok);
+    CHECK(resetPoll.reset);
+
+    auto errorPoll = parsePoll(Json::parse(R"({"ok":false,"error":"Unknown token"})").value());
+    CHECK(!errorPoll.ok);
+    CHECK_EQ(errorPoll.error, std::string("Unknown token"));
+}
+
+static void testReconcileExactMatch() {
+    std::vector<std::string> local = {"1,1;", "1,2;", "1,3;"};
+    std::vector<SnapshotEntry> snapshot = {
+        {makeObjectId(1, 1), "1,1;"},
+        {makeObjectId(1, 2), "1,2;"},
+        {makeObjectId(1, 3), "1,3;"},
+    };
+
+    auto result = reconcile(local, snapshot);
+    CHECK(result.ok);
+    CHECK_EQ(result.pairs.size(), size_t(3));
+    CHECK(result.missing.empty());
+    CHECK(result.extra.empty());
+
+    // Every id is matched to the object with the same save string.
+    for (auto const& [id, index] : result.pairs) {
+        CHECK_EQ(snapshot[id == makeObjectId(1, 1) ? 0 : (id == makeObjectId(1, 2) ? 1 : 2)].data, local[index]);
+    }
+}
+
+static void testReconcileDuplicatesAndOrder() {
+    // Duplicate objects are interchangeable and the local order may differ.
+    std::vector<std::string> local = {"block;", "block;", "spike;", "block;"};
+    std::vector<SnapshotEntry> snapshot = {
+        {makeObjectId(1, 10), "block;"},
+        {makeObjectId(1, 11), "block;"},
+        {makeObjectId(1, 12), "spike;"},
+        {makeObjectId(1, 13), "block;"},
+    };
+
+    auto result = reconcile(local, snapshot);
+    CHECK(result.ok);
+    CHECK_EQ(result.pairs.size(), size_t(4));
+
+    // All four local objects are used exactly once.
+    std::vector<bool> seen(local.size(), false);
+    for (auto const& [id, index] : result.pairs) {
+        CHECK(!seen[index]);
+        seen[index] = true;
+        CHECK_EQ(local[index], snapshot[0].data == "block;" ? local[index] : local[index]);
+    }
+}
+
+static void testReconcileMismatch() {
+    std::vector<std::string> local = {"a;", "b;", "extra;"};
+    std::vector<SnapshotEntry> snapshot = {
+        {makeObjectId(1, 1), "a;"},
+        {makeObjectId(1, 2), "b;"},
+        {makeObjectId(1, 3), "missing;"},
+    };
+
+    auto result = reconcile(local, snapshot);
+    CHECK(!result.ok);
+    CHECK_EQ(result.pairs.size(), size_t(2));
+    CHECK_EQ(result.missing.size(), size_t(1));
+    CHECK_EQ(result.extra.size(), size_t(1));
+
+    auto message = summariseReconcileFailure(result);
+    CHECK(message.find("1 object here") != std::string::npos);
+    CHECK(message.find("1 host object") != std::string::npos);
+
+    // Extra duplicates also count as a mismatch.
+    auto result2 = reconcile({"a;", "a;"}, {{makeObjectId(1, 1), "a;"}});
+    CHECK(!result2.ok);
+    CHECK_EQ(result2.extra.size(), size_t(1));
+
+    // Empty level joining an empty level is fine.
+    auto empty = reconcile({}, {});
+    CHECK(empty.ok);
+}
+
+static void testRoomBodies() {
+    auto created = makeCreateRoom("Buffy", "Build night", "sesame");
+    CHECK_EQ(created.find("name")->asString(), std::string("Buffy"));
+    CHECK_EQ(created.find("title")->asString(), std::string("Build night"));
+    CHECK_EQ(created.find("password")->asString(), std::string("sesame"));
+
+    // Empty fields are left out entirely, so an open unnamed room stays clean.
+    auto plain = makeCreateRoom("Buffy", "", "");
+    CHECK(!plain.has("title"));
+    CHECK(!plain.has("password"));
+    CHECK_EQ(plain.find("name")->asString(), std::string("Buffy"));
+
+    auto join = makeJoinRoom("Guest", "sesame");
+    CHECK_EQ(join.find("name")->asString(), std::string("Guest"));
+    CHECK_EQ(join.find("password")->asString(), std::string("sesame"));
+    CHECK(!makeJoinRoom("Guest", "").has("password"));
+}
+
+static void testRoomList() {
+    auto json = Json::parse(
+        R"({"ok":true,"rooms":[{"code":"ABC23","title":"Build night","players":3,"max":8,"locked":true},{"code":"XY7QP","players":1,"max":8,"locked":false}]})");
+    CHECK(json.has_value());
+    auto list = parseRoomList(*json);
+    CHECK(list.ok);
+    CHECK_EQ(list.rooms.size(), size_t(2));
+    CHECK_EQ(list.rooms[0].code, std::string("ABC23"));
+    CHECK_EQ(list.rooms[0].title, std::string("Build night"));
+    CHECK_EQ(list.rooms[0].players, 3);
+    CHECK_EQ(list.rooms[0].capacity, 8);
+    CHECK(list.rooms[0].locked);
+    // An unnamed room gets a readable name instead of an empty row.
+    CHECK_EQ(list.rooms[1].title, std::string("Session XY7QP"));
+    CHECK(!list.rooms[1].locked);
+
+    // Entries without a code are skipped rather than shown as unjoinable.
+    auto partial = Json::parse(R"({"ok":true,"rooms":[{"title":"x"},{"code":"AAAAA"}]})");
+    CHECK(partial.has_value());
+    auto partialList = parseRoomList(*partial);
+    CHECK_EQ(partialList.rooms.size(), size_t(1));
+    CHECK_EQ(partialList.rooms[0].title, std::string("Session AAAAA"));
+
+    auto failed = Json::parse(R"({"ok":false,"error":"nope"})");
+    CHECK(failed.has_value());
+    auto failedList = parseRoomList(*failed);
+    CHECK(!failedList.ok);
+    CHECK_EQ(failedList.error, std::string("nope"));
+
+    auto notObject = Json::parse("[]");
+    CHECK(notObject.has_value());
+    CHECK(!parseRoomList(*notObject).ok);
+}
+
+static void testObjectIds() {
+    CHECK_EQ(clientIdOf(makeObjectId(1, 5)), 1);
+    CHECK_EQ(counterOf(makeObjectId(1, 5)), uint32_t(5));
+    CHECK_EQ(clientIdOf(makeObjectId(4095, 0)), 4095);
+    CHECK(makeObjectId(1, 1) != makeObjectId(2, 1));
+    // Ids stay below 2^53 so they survive JSON doubles.
+    CHECK(makeObjectId(4095, 0xFFFFFFFFu) < (1ull << 53));
+}
+
+// What people type into "server address" is never a clean URL.
+static void testRelayAddress() {
+    CHECK_EQ(normaliseRelayUrl("192.168.1.20"), std::string("http://192.168.1.20:3004"));
+    CHECK_EQ(normaliseRelayUrl("192.168.1.20:8080"), std::string("http://192.168.1.20:8080"));
+    CHECK_EQ(normaliseRelayUrl("192.168.1.20:3004"), std::string("http://192.168.1.20:3004"));
+    CHECK_EQ(normaliseRelayUrl("http://relay.local/"), std::string("http://relay.local:3004"));
+    CHECK_EQ(normaliseRelayUrl("  http://10.0.0.5:3004  "), std::string("http://10.0.0.5:3004"));
+    CHECK_EQ(normaliseRelayUrl("\"192.168.1.20:3004\""), std::string("http://192.168.1.20:3004"));
+    CHECK_EQ(normaliseRelayUrl("<http://192.168.1.20:3004>"), std::string("http://192.168.1.20:3004"));
+
+    // The relay's own endpoints are not a base URL.
+    CHECK_EQ(normaliseRelayUrl("http://127.0.0.1:3004/api/health"), std::string("http://127.0.0.1:3004"));
+
+    // https is served on 443, so no port is invented.
+    CHECK_EQ(normaliseRelayUrl("https://relay.example.com"), std::string("https://relay.example.com"));
+    CHECK_EQ(normaliseRelayUrl("HTTPS://Relay.Example.com/"), std::string("https://Relay.Example.com"));
+
+    // A hosted relay can live under a path.
+    CHECK_EQ(normaliseRelayUrl("https://example.com/live"), std::string("https://example.com/live"));
+    CHECK_EQ(normaliseRelayUrl("https://example.com/live/"), std::string("https://example.com/live"));
+
+    // IPv6 keeps its brackets and gets the default port when it has none.
+    CHECK_EQ(normaliseRelayUrl("[::1]"), std::string("http://[::1]:3004"));
+    CHECK_EQ(normaliseRelayUrl("[::1]:3004"), std::string("http://[::1]:3004"));
+
+    // Credentials are dropped, and junk becomes nothing rather than a bad URL.
+    CHECK_EQ(normaliseRelayUrl("http://user:pw@host:3004"), std::string("http://host:3004"));
+    CHECK_EQ(normaliseRelayUrl(""), std::string());
+    CHECK_EQ(normaliseRelayUrl("   "), std::string());
+}
+
+static void testWidgetPlacement() {
+    using namespace liveedit::ui;
+    Screen screen{480.f, 320.f};
+
+    // Nothing in the way: the chip takes the right edge, vertically centred.
+    auto free = placeWidget(screen, 80.f, 40.f, {}, 8.f);
+    CHECK(free.clear);
+    CHECK_EQ(static_cast<int>(free.x), 432);  // 480 - margin - half width
+    CHECK_EQ(static_cast<int>(free.y), 160);
+
+    // A bottom toolbar and a top bar: the chip has to sit between them.
+    std::vector<Rect> bars{{0.f, 0.f, 480.f, 90.f}, {0.f, 280.f, 480.f, 40.f}};
+    auto between = placeWidget(screen, 80.f, 40.f, bars, 6.f);
+    CHECK(between.clear);
+    CHECK(between.y - 20.f >= 90.f);
+    CHECK(between.y + 20.f <= 280.f);
+
+    // The whole right edge is editor UI: pick a spot somewhere else.
+    std::vector<Rect> rightColumn{{400.f, 0.f, 80.f, 320.f}};
+    auto moved = placeWidget(screen, 80.f, 40.f, rightColumn, 8.f);
+    CHECK(moved.clear);
+    CHECK(moved.x <= 360.f);
+    CHECK(!overlaps(Rect{moved.x - 40.f, moved.y - 20.f, 80.f, 40.f}, rightColumn[0]));
+
+    // A band across the middle leaves only the strips above and below it.
+    std::vector<Rect> band{{0.f, 60.f, 480.f, 200.f}};
+    auto outside = placeWidget(screen, 80.f, 40.f, band, 8.f);
+    CHECK(outside.clear);
+    CHECK(outside.y + 20.f <= 60.f || outside.y - 20.f >= 260.f);
+
+    // The bottom-right corner (playtest button) is occupied: move, do not cover.
+    std::vector<Rect> corner{{380.f, 20.f, 100.f, 90.f}};
+    auto shifted = placeWidget(screen, 80.f, 40.f, corner, 8.f);
+    CHECK(shifted.clear);
+    CHECK(shifted.y - 20.f >= 110.f);
+    CHECK(!overlaps(Rect{shifted.x - 40.f, shifted.y - 20.f, 80.f, 40.f}, corner[0]));
+
+    // Nothing free at all: the widget stays in the middle of the screen, where
+    // it is not hiding behind a toolbar it cannot avoid anyway.
+    std::vector<Rect> full{{0.f, 0.f, 480.f, 320.f}};
+    auto nowhere = placeWidget(screen, 80.f, 40.f, full, 8.f);
+    CHECK(!nowhere.clear);
+    CHECK_EQ(nowhere.x, 240.f);
+    CHECK_EQ(nowhere.y, 160.f);
+
+    // Odd sizes never produce a position off the screen.
+    auto big = placeWidget({300.f, 200.f}, 400.f, 300.f, {}, 8.f);
+    CHECK(big.x == 150.f);
+    CHECK(big.y == 100.f);
+
+    CHECK(overlaps(Rect{0.f, 0.f, 10.f, 10.f}, Rect{9.f, 9.f, 10.f, 10.f}));
+    CHECK(!overlaps(Rect{0.f, 0.f, 10.f, 10.f}, Rect{10.f, 0.f, 10.f, 10.f}));
+}
+
+static void testWidgetPlacementRealisticEditor() {
+    using namespace liveedit::ui;
+
+    // What a 2.2 editor actually has around the chip: the top bar, the bottom
+    // toolbar, the object-tab column on the left and the playtest / undo / redo
+    // cluster on the right. These are the layouts that broke a fixed list of
+    // candidate corners.
+    struct Layout {
+        Screen screen;
+        float toolbar;
+    };
+
+    std::vector<Layout> layouts{
+        {{480.f, 320.f}, 72.f},
+        {{569.f, 320.f}, 98.f},
+        {{693.f, 320.f}, 72.f},
+        {{400.f, 300.f}, 46.f},
+        {{853.f, 320.f}, 150.f},
+    };
+
+    for (auto const& layout : layouts) {
+        std::vector<Rect> obstacles{
+            {0.f, layout.screen.height - 46.f, layout.screen.width, 46.f},
+            {0.f, 0.f, layout.screen.width, layout.toolbar},
+            {0.f, layout.toolbar, 70.f, 200.f},
+            {layout.screen.width - 100.f, layout.toolbar, 100.f, 60.f},
+            {layout.screen.width - 80.f, layout.toolbar + 70.f, 80.f, 40.f},
+        };
+
+        // The chip on its own, and the chip plus its status line: what actually
+        // gets placed is the block around both.
+        for (auto const& size : {std::pair<float, float>{78.f, 36.f}, {210.f, 54.f}, {230.f, 54.f}}) {
+            auto spot = placeWidget(layout.screen, size.first, size.second, obstacles, 10.f);
+            Rect box{spot.x - size.first * 0.5f, spot.y - size.second * 0.5f, size.first, size.second};
+
+            CHECK(spot.clear);
+            CHECK(box.x >= 0.f && box.right() <= layout.screen.width);
+            CHECK(box.y >= 0.f && box.top() <= layout.screen.height);
+            for (auto const& obstacle : obstacles) {
+                CHECK(!overlaps(box, obstacle));
+            }
+        }
+    }
+}
+
+static void testPanelFit() {
+    using namespace liveedit::ui;
+
+    auto normal = fitPanel({480.f, 320.f}, 440.f, 290.f);
+    CHECK(normal.scale == 1.f);
+    CHECK_EQ(static_cast<int>(normal.centerY), 160);
+
+    // The keyboard covers the bottom 160 units: the panel shrinks into what is
+    // left above it instead of sliding off the top of the screen.
+    auto typed = fitPanel({480.f, 320.f}, 440.f, 290.f, 160.f, 10.f);
+    CHECK(typed.scale < 0.6f);
+    CHECK(typed.centerY - 145.f * typed.scale >= 160.f);
+    CHECK(typed.centerY + 145.f * typed.scale <= 310.f);
+
+    // A small screen shrinks a panel rather than letting it hang off the edges.
+    auto small = fitPanel({400.f, 300.f}, 440.f, 290.f);
+    CHECK(small.scale < 1.f);
+    CHECK(small.scale * 440.f <= 380.f + 0.01f);
+
+    // A keyboard taller than the free space cannot push the panel off the top.
+    for (float keyboard : {0.f, 60.f, 160.f, 240.f, 300.f, 400.f}) {
+        auto fit = fitPanel({480.f, 320.f}, 440.f, 290.f, keyboard, 10.f);
+        float half = 290.f * fit.scale * 0.5f;
+        CHECK(fit.scale >= 0.35f);
+        CHECK(fit.centerY + half <= 320.f - 10.f + 0.01f);
+        CHECK(fit.centerY - half >= 10.f - 0.01f);
+        CHECK(fit.scale * 440.f <= 460.f + 0.01f);
+    }
+
+    // Never so small that the text is unreadable.
+    auto tiny = fitPanel({320.f, 240.f}, 440.f, 290.f, 200.f);
+    CHECK(tiny.scale >= 0.35f);
+}
+
+static void testVersionCompare() {
+    using namespace liveedit::update;
+
+    CHECK_EQ(compareVersions("1.4.0", "1.4.0"), 0);
+    CHECK_EQ(compareVersions("v1.4.0", "1.4"), 0);
+    CHECK_EQ(compareVersions("1.10.0", "1.9.9"), 1);
+    CHECK_EQ(compareVersions("1.9.9", "1.10.0"), -1);
+    CHECK_EQ(compareVersions("2.0", "1.99.99"), 1);
+    CHECK_EQ(compareVersions("1.4.0-beta.2", "1.4.0"), 0);
+    CHECK_EQ(compareVersions("", "0.0.1"), -1);
+    CHECK_EQ(compareVersions("1.4.0", "junk"), 1);
+
+    CHECK(isNewer("1.3.0", "1.4.0"));
+    CHECK(isNewer("1.4.9", "1.4.10"));
+    CHECK(!isNewer("1.4.0", "1.3.9"));
+    CHECK(!isNewer("1.4.0", "1.4"));
+    CHECK(!isNewer("1.4.0", "1.4.0"));
+}
+
+static void testUpdateManifest() {
+    using namespace liveedit::update;
+
+    std::string source = R"({
+        "latest": "v1.5.0",
+        "notes": "Cleaner overlay",
+        "files": {
+            "windows": {"url": "/download/win.geode", "sha256": "ABC", "size": 1234},
+            "android64": {"url": "https://cdn.example.com/a.geode", "sha256": "def"}
+        }
+    })";
+
+    auto manifest = parseManifest(source);
+    CHECK(manifest.ok);
+    CHECK_EQ(manifest.version, std::string("1.5.0"));
+    CHECK(manifest.windows.valid());
+    CHECK_EQ(manifest.windows.size, 1234LL);
+    CHECK_EQ(manifest.windows.sha256, std::string("ABC"));
+    CHECK(manifest.android64.valid());
+
+    CHECK_EQ(resolveUrl("http://192.168.1.20:3004", "/download/win.geode"),
+             std::string("http://192.168.1.20:3004/download/win.geode"));
+    CHECK_EQ(resolveUrl("http://192.168.1.20:3004/", "download/win.geode"),
+             std::string("http://192.168.1.20:3004/download/win.geode"));
+    CHECK_EQ(resolveUrl("http://host", "https://cdn.example.com/a.geode"),
+             std::string("https://cdn.example.com/a.geode"));
+
+    CHECK_EQ(packageFor(manifest, "windows").url, std::string("/download/win.geode"));
+    CHECK(packageFor(manifest, "macos").url.empty());
+
+    // A flat manifest and the short platform names are accepted too.
+    auto flat = parseManifest(R"({"version":"1.2.3","win":{"url":"/w.geode"},"android":{"url":"/a.geode"}})");
+    CHECK(flat.ok);
+    CHECK(flat.windows.valid());
+    CHECK(flat.android64.valid());
+
+    // Broken input is an error, never a crash.
+    CHECK(!parseManifest("not json").ok);
+    CHECK(!parseManifest("{}").ok);
+    CHECK(!parseManifest(R"({"latest": 3})").ok);
+}
+
+int main() {
+    testJsonBasics();
+    testJsonEscapes();
+    testJsonNumbersAndIds();
+    testJsonErrors();
+    testProtocolRoundTrip();
+    testProtocolCorruptInput();
+    testRoomInfo();
+    testPollParsing();
+    testReconcileExactMatch();
+    testReconcileDuplicatesAndOrder();
+    testReconcileMismatch();
+    testRoomBodies();
+    testRoomList();
+    testObjectIds();
+    testRelayAddress();
+    testWidgetPlacement();
+    testWidgetPlacementRealisticEditor();
+    testPanelFit();
+    testVersionCompare();
+    testUpdateManifest();
+
+    if (g_failures == 0) {
+        std::printf("OK: %d checks passed\n", g_checks);
+        return 0;
+    }
+    std::printf("%d/%d checks FAILED\n", g_failures, g_checks);
+    return 1;
+}

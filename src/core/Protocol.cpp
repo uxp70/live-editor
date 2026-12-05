@@ -1,0 +1,374 @@
+#include "Protocol.hpp"
+
+#include <algorithm>
+#include <map>
+#include <unordered_map>
+
+namespace liveedit::proto {
+
+namespace {
+
+Member memberFromJson(Json const& json) {
+    Member member;
+    member.id = static_cast<int>(json.find("id") ? json.find("id")->asInt() : 0);
+    if (auto const* name = json.find("name")) member.name = name->asString();
+    if (auto const* color = json.find("color")) member.color = static_cast<uint32_t>(color->asUint(0xFFFFFF));
+    return member;
+}
+
+Json objectToJson(SnapshotEntry const& object) {
+    Json array = Json::array();
+    array.push(object.id);
+    array.push(object.data);
+    array.push(object.layer);
+    return array;
+}
+
+SnapshotEntry objectFromJson(Json const& json) {
+    SnapshotEntry object;
+    if (json.isArray()) {
+        auto const& items = json.items();
+        if (items.size() > 0) object.id = items[0].asUint();
+        if (items.size() > 1) object.data = items[1].asString();
+        if (items.size() > 2) object.layer = static_cast<int>(items[2].asInt());
+    }
+    return object;
+}
+
+EventType eventTypeFromName(std::string_view name) {
+    if (name == "hello") return EventType::Hello;
+    if (name == "member-join") return EventType::MemberJoin;
+    if (name == "member-leave") return EventType::MemberLeave;
+    if (name == "snapshot") return EventType::Snapshot;
+    if (name == "add") return EventType::Add;
+    if (name == "move") return EventType::Move;
+    if (name == "replace") return EventType::Replace;
+    if (name == "remove") return EventType::Remove;
+    if (name == "cursor") return EventType::Cursor;
+    if (name == "error") return EventType::Error;
+    if (name == "resync") return EventType::Resync;
+    if (name == "host-change") return EventType::HostChange;
+    return EventType::Unknown;
+}
+
+Json baseMessage(std::string_view type) {
+    Json json = Json::object();
+    json.set("type", type);
+    return json;
+}
+
+}  // namespace
+
+Json makeHello() {
+    return baseMessage("hello");
+}
+
+Json makeCursor(double x, double y) {
+    Json json = baseMessage("cursor");
+    json.set("x", x);
+    json.set("y", y);
+    return json;
+}
+
+Json makeAdd(std::vector<SnapshotEntry> const& objects) {
+    Json json = baseMessage("add");
+    Json list = Json::array();
+    for (auto const& object : objects) {
+        list.push(objectToJson(object));
+    }
+    json.set("objects", std::move(list));
+    return json;
+}
+
+Json makeMove(Transform const& transform) {
+    Json json = baseMessage("move");
+    json.set("id", transform.id);
+    json.set("x", transform.x);
+    json.set("y", transform.y);
+    json.set("rot", static_cast<double>(transform.rotation));
+    json.set("rotX", static_cast<double>(transform.rotationX));
+    json.set("rotY", static_cast<double>(transform.rotationY));
+    json.set("sx", static_cast<double>(transform.scaleX));
+    json.set("sy", static_cast<double>(transform.scaleY));
+    json.set("fx", transform.flipX);
+    json.set("fy", transform.flipY);
+    json.set("layer", transform.layer);
+    return json;
+}
+
+Json makeReplace(SnapshotEntry const& object) {
+    Json json = baseMessage("replace");
+    json.set("id", object.id);
+    json.set("data", object.data);
+    json.set("layer", object.layer);
+    return json;
+}
+
+Json makeRemove(std::vector<ObjectId> const& ids) {
+    Json json = baseMessage("remove");
+    Json list = Json::array();
+    for (auto id : ids) list.push(id);
+    json.set("ids", std::move(list));
+    return json;
+}
+
+Json makeSnapshot(int to, std::vector<SnapshotEntry> const& objects, int total, bool done) {
+    Json json = baseMessage("snapshot");
+    json.set("to", to);
+    json.set("total", total);
+    json.set("done", done);
+    Json list = Json::array();
+    for (auto const& object : objects) {
+        list.push(objectToJson(object));
+    }
+    json.set("objects", std::move(list));
+    return json;
+}
+
+Json makeCreateRoom(std::string_view player, std::string_view title, std::string_view password) {
+    Json json = Json::object();
+    json.set("name", player);
+    if (!title.empty()) json.set("title", title);
+    if (!password.empty()) json.set("password", password);
+    return json;
+}
+
+Json makeJoinRoom(std::string_view player, std::string_view password) {
+    Json json = Json::object();
+    json.set("name", player);
+    if (!password.empty()) json.set("password", password);
+    return json;
+}
+
+RoomInfo parseRoomInfo(Json const& json) {
+    RoomInfo info;
+    if (!json.isObject()) {
+        info.error = "Malformed server response.";
+        return info;
+    }
+    if (auto const* ok = json.find("ok"); ok && ok->isBool() && !ok->asBool()) {
+        if (auto const* error = json.find("error")) info.error = error->asString("Server refused the request.");
+        if (info.error.empty()) info.error = "Server refused the request.";
+        return info;
+    }
+    if (auto const* code = json.find("code")) info.code = code->asString();
+    if (auto const* title = json.find("title")) info.title = title->asString();
+    if (auto const* token = json.find("token")) info.token = token->asString();
+    if (auto const* clientId = json.find("clientId")) info.clientId = static_cast<int>(clientId->asInt());
+    if (auto const* host = json.find("host")) info.hostId = static_cast<int>(host->asInt());
+    if (auto const* seq = json.find("seq")) info.seq = seq->asInt();
+    if (auto const* members = json.find("members"); members && members->isArray()) {
+        for (auto const& entry : members->items()) {
+            info.members.push_back(memberFromJson(entry));
+        }
+    }
+    if (info.code.empty() || info.token.empty() || info.clientId == 0) {
+        info.error = "Malformed server response.";
+        return info;
+    }
+    info.ok = true;
+    return info;
+}
+
+RoomList parseRoomList(Json const& json) {
+    RoomList result;
+    if (!json.isObject()) {
+        result.error = "Malformed room list.";
+        return result;
+    }
+    if (auto const* ok = json.find("ok"); ok && ok->isBool() && !ok->asBool()) {
+        if (auto const* error = json.find("error")) result.error = error->asString("Relay error.");
+        if (result.error.empty()) result.error = "Relay error.";
+        return result;
+    }
+    if (auto const* rooms = json.find("rooms"); rooms && rooms->isArray()) {
+        for (auto const& entry : rooms->items()) {
+            if (!entry.isObject()) continue;
+            RoomListing room;
+            if (auto const* code = entry.find("code")) room.code = code->asString();
+            // A room without a code cannot be joined, so it is not listed.
+            if (room.code.empty()) continue;
+            if (auto const* title = entry.find("title")) room.title = title->asString();
+            if (room.title.empty()) room.title = "Session " + room.code;
+            if (auto const* players = entry.find("players")) room.players = static_cast<int>(players->asInt());
+            if (auto const* capacity = entry.find("max")) room.capacity = static_cast<int>(capacity->asInt());
+            if (auto const* locked = entry.find("locked")) room.locked = locked->asBool();
+            result.rooms.push_back(std::move(room));
+        }
+    }
+    result.ok = true;
+    return result;
+}
+
+PollResult parsePoll(Json const& json) {
+    PollResult result;
+    if (!json.isObject()) {
+        result.error = "Malformed poll response.";
+        return result;
+    }
+    if (auto const* ok = json.find("ok"); ok && ok->isBool() && !ok->asBool()) {
+        if (auto const* error = json.find("error")) result.error = error->asString("Relay error.");
+        if (result.error.empty()) result.error = "Relay error.";
+        return result;
+    }
+    if (auto const* seq = json.find("seq")) result.seq = seq->asInt();
+    if (auto const* host = json.find("host")) result.hostId = static_cast<int>(host->asInt());
+    if (auto const* reset = json.find("reset")) result.reset = reset->asBool();
+    if (auto const* members = json.find("members"); members && members->isArray()) {
+        for (auto const& entry : members->items()) {
+            result.members.push_back(memberFromJson(entry));
+        }
+    }
+    if (auto const* events = json.find("events"); events && events->isArray()) {
+        for (auto const& entry : events->items()) {
+            result.events.push_back(parseEvent(entry));
+        }
+    }
+    result.ok = true;
+    return result;
+}
+
+Event parseEvent(Json const& json) {
+    Event event;
+    if (!json.isObject()) return event;
+
+    if (auto const* type = json.find("type")) {
+        event.type = eventTypeFromName(type->asString());
+    }
+    if (auto const* from = json.find("from")) event.from = static_cast<int>(from->asInt());
+    if (auto const* to = json.find("to")) event.to = static_cast<int>(to->asInt());
+    if (auto const* text = json.find("error")) event.text = text->asString();
+    if (auto const* text = json.find("text")) event.text = text->asString();
+    if (auto const* member = json.find("member")) event.member = memberFromJson(*member);
+    if (auto const* host = json.find("host")) event.host = static_cast<int>(host->asInt());
+
+    switch (event.type) {
+        case EventType::Snapshot:
+        case EventType::Add: {
+            if (auto const* done = json.find("done")) event.snapshotDone = done->asBool(true);
+            if (auto const* total = json.find("total")) event.snapshotTotal = static_cast<int>(total->asInt());
+            if (auto const* objects = json.find("objects"); objects && objects->isArray()) {
+                event.objects.reserve(objects->items().size());
+                for (auto const& entry : objects->items()) {
+                    event.objects.push_back(objectFromJson(entry));
+                }
+            }
+            break;
+        }
+        case EventType::Move: {
+            Transform& transform = event.transform;
+            if (auto const* id = json.find("id")) transform.id = id->asUint();
+            if (auto const* x = json.find("x")) transform.x = x->asNumber();
+            if (auto const* y = json.find("y")) transform.y = y->asNumber();
+            if (auto const* rot = json.find("rot")) transform.rotation = static_cast<float>(rot->asNumber());
+            if (auto const* rotX = json.find("rotX")) transform.rotationX = static_cast<float>(rotX->asNumber());
+            if (auto const* rotY = json.find("rotY")) transform.rotationY = static_cast<float>(rotY->asNumber());
+            if (auto const* sx = json.find("sx")) transform.scaleX = static_cast<float>(sx->asNumber(1.0));
+            if (auto const* sy = json.find("sy")) transform.scaleY = static_cast<float>(sy->asNumber(1.0));
+            if (auto const* fx = json.find("fx")) transform.flipX = fx->asBool();
+            if (auto const* fy = json.find("fy")) transform.flipY = fy->asBool();
+            if (auto const* layer = json.find("layer")) transform.layer = static_cast<int>(layer->asInt());
+            break;
+        }
+        case EventType::Replace: {
+            if (auto const* id = json.find("id")) event.replace.id = id->asUint();
+            if (auto const* data = json.find("data")) event.replace.data = data->asString();
+            if (auto const* layer = json.find("layer")) event.replace.layer = static_cast<int>(layer->asInt());
+            break;
+        }
+        case EventType::Remove: {
+            if (auto const* ids = json.find("ids"); ids && ids->isArray()) {
+                event.ids.reserve(ids->items().size());
+                for (auto const& id : ids->items()) {
+                    event.ids.push_back(id.asUint());
+                }
+            }
+            break;
+        }
+        case EventType::Cursor: {
+            if (auto const* x = json.find("x")) event.x = x->asNumber();
+            if (auto const* y = json.find("y")) event.y = y->asNumber();
+            break;
+        }
+        default:
+            break;
+    }
+    return event;
+}
+
+bool parseAck(Json const& json, std::string& error) {
+    if (!json.isObject()) {
+        error = "Malformed server response.";
+        return false;
+    }
+    if (auto const* ok = json.find("ok")) {
+        if (ok->isBool() && ok->asBool()) return true;
+    }
+    if (auto const* message = json.find("error")) error = message->asString();
+    if (error.empty()) error = "Server refused the request.";
+    return false;
+}
+
+ReconcileResult reconcile(std::vector<std::string> const& localData,
+                          std::vector<SnapshotEntry> const& snapshot) {
+    ReconcileResult result;
+
+    std::unordered_map<std::string, std::vector<size_t>> byData;
+    byData.reserve(localData.size() * 2 + 1);
+    for (size_t i = 0; i < localData.size(); ++i) {
+        byData[localData[i]].push_back(i);
+    }
+
+    std::vector<bool> used(localData.size(), false);
+    result.pairs.reserve(snapshot.size());
+
+    for (auto const& entry : snapshot) {
+        auto it = byData.find(entry.data);
+        if (it == byData.end() || it->second.empty()) {
+            result.missing.push_back(entry.data);
+            continue;
+        }
+        size_t index = it->second.back();
+        it->second.pop_back();
+        used[index] = true;
+        result.pairs.emplace_back(entry.id, index);
+    }
+
+    for (size_t i = 0; i < localData.size(); ++i) {
+        if (!used[i]) result.extra.push_back(i);
+    }
+
+    result.ok = result.missing.empty() && result.extra.empty();
+    return result;
+}
+
+ObjectId makeObjectId(int clientId, uint32_t counter) {
+    return (static_cast<ObjectId>(static_cast<uint32_t>(clientId) & 0xFFFFFu) << 32) | counter;
+}
+
+int clientIdOf(ObjectId id) {
+    return static_cast<int>((id >> 32) & 0xFFFFFu);
+}
+
+uint32_t counterOf(ObjectId id) {
+    return static_cast<uint32_t>(id & 0xFFFFFFFFu);
+}
+
+std::string summariseReconcileFailure(ReconcileResult const& result) {
+    if (result.ok) return {};
+
+    std::string message;
+    if (!result.extra.empty()) {
+        message += std::to_string(result.extra.size());
+        message += result.extra.size() == 1 ? " object here isn't in the host's level" : " objects here aren't in the host's level";
+    }
+    if (!result.missing.empty()) {
+        if (!message.empty()) message += ", and ";
+        message += std::to_string(result.missing.size());
+        message += result.missing.size() == 1 ? " host object is missing here" : " host objects are missing here";
+    }
+    if (message.empty()) message = "The levels don't match";
+    return message + ".";
+}
+
+}  // namespace liveedit::proto

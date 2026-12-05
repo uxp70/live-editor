@@ -1,0 +1,106 @@
+# v1.4.0
+
+- **The mod updates itself.** The relay folder now also serves
+  `updates.json` and the `.geode` packages, so when the host drops a newer build
+  in that folder every connected game downloads it, verifies its SHA-256 and
+  installs it for the next launch. No manual download, no version hunting. Can
+  be turned off with **Install updates automatically**.
+- **The LIVE chip stays off the editor's buttons.** Instead of sitting in a
+  hard-coded corner, it measures the editor's real controls (playtest, undo,
+  redo, delete, the object tabs, the create/edit bars, the layer buttons and the
+  position slider) plus the top and bottom toolbar bands, then searches the free
+  space for a spot that touches none of them and is fully on screen. The chip and
+  its status line are placed as one block, so the label cannot drift into a
+  toolbar on its own. It re-checks a few times a second, so switching editor
+  mode moves it instead of burying it; when nothing is free it stays in the
+  middle rather than covering a toolbar. It hides with the rest of the UI.
+- **Panels stay on screen.** Every panel is fitted to the display: on a small
+  screen it scales down instead of hanging off the edges, and when the keyboard
+  opens it is lifted and shrunk into the space that is left instead of sliding
+  off the top. The geometry is unit tested with keyboards taller than the screen.
+- **The panels look like one set.** One window width, three text sizes, one
+  spacing rhythm and three button sizes across every window, every page laid
+  out from what its lines actually measure. In Server setup the relay's version
+  and the update state have their own footer line instead of sharing the
+  status line, and they follow a check while the panel is open.
+- The status line beside the chip stays inside the screen and re-centres as the
+  code and player count change.
+- **Bugs fixed:** the relay left parked long-polls open when the last player
+  left a room (they now get an empty answer immediately); `OPTIONS` preflight
+  responses no longer carry a body; the relay refuses to serve anything but
+  `.geode` files from its own folder, so `/download/../...` is a 404.
+- The version manifest is generated from the real packages by
+  `scripts/make-updates.py`, which both build scripts run.
+
+# v1.3.0
+
+- **Setup is now two clicks.** The download includes **Start Relay** launchers
+  for Windows and macOS: double-click, and if Node.js is missing they say so and
+  open the download page instead of failing in a terminal.
+- **Paste** in Server setup reads the address from the clipboard, tidies it and
+  tests it in one tap. `192.168.1.20:3004` is enough now - the mod adds
+  `http://`, the port and drops quotes, slashes and `/api/...` paths itself, so
+  the address a relay prints can be pasted verbatim.
+- **Copy address for friends** puts the exact address back on the clipboard.
+- The Server setup panel is shorter and says who does what: one PC hosts,
+  everyone else just pastes.
+- `dist/START-HERE.txt` explains the whole thing in plain text for anyone who
+  only downloaded the files.
+- The relay prints a boxed banner with the single address to share.
+
+# v1.2.0
+
+- **Rooms on a shared relay.** A relay can now hold many rooms at once, each
+  with its own name and optional password, and the game can browse them.
+- **Browse rooms** in the window lists every room that has players in it, with
+  its name, player count and a *private* marker. Join with one tap.
+- **Host a session** accepts a room name and a password. Password rooms show up
+  in the list but ask for the password before letting anyone in; the relay keeps
+  only a hash and never sends it back.
+- **Server setup** is its own panel: a numbered 1-2-3 guide, the relay address,
+  **Save** and **Test connection**, plus a note about the Windows firewall.
+  The relay now prints the LAN addresses friends should use.
+- The **LIVE chip** moved to the bottom-right corner, above the editor's tab
+  bar, and the status line sits above it instead of behind it — nothing covers
+  the editor toolbar any more.
+- Bigger, clearer window with a dedicated *or join with a code* row, a relay
+  status line and a **Server setup** button.
+- A locked room asks for its password in a small prompt instead of failing with
+  a generic HTTP error, and retries the join for you.
+- Friendlier errors: the relay's own message is shown (wrong password, room
+  full, unknown code, unreachable server).
+- The relay ships next to the packages as `dist/live-editor-relay.js`, and it
+  prints the LAN address friends should use when it starts.
+- Every panel is laid out from measured element heights at a size that fits a
+  phone screen, so buttons and text can no longer overlap.
+
+# v1.1.0
+
+- New in-game window: **Host a session** / **Join** with a big session code,
+  **Copy code**, a member list and **Rejoin last session**.
+- The code is copied to your clipboard the moment the session starts, and it
+  stays next to the LIVE button while you host. A player who joins is dropped
+  into the editor as soon as the level is shared; the host keeps the window
+  with the code and **Copy code**.
+- The relay address can be changed and saved right in the window, with a hint
+  when it points at 127.0.0.1.
+- A code copied to the clipboard is filled in automatically.
+- Clearer status text and friendlier connection errors.
+- Host hand-over is safe: a player who has not finished downloading the level
+  steps aside so a synced player takes the room, instead of sending an empty
+  level to the next joiner.
+- The relay no longer stores cursor updates in its event history, so a busy
+  cursor cannot push real edits out of the replay window.
+- Ready-built packages for Windows 64-bit and Android 64-bit, with scripts
+  that rebuild both from source.
+
+# v1.0.0
+
+- First release.
+- Host or join a shared editor session with a 5-character room code.
+- Real-time sync of object creation, deletion, moves, rotation, scaling, flips
+  and (with deep sync enabled) property edits such as triggers and colours.
+- Join-time level verification: if your copy of the level differs from the
+  host's, you can pull their version into your editor with one click.
+- Coloured cursors and a member list so you can see who is in the session.
+- Automatic host hand-over when the host leaves.

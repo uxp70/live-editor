@@ -1,0 +1,1365 @@
+#include "Session.hpp"
+
+#include "../core/Net.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <functional>
+#include <random>
+
+using namespace geode::prelude;
+
+namespace liveedit {
+
+namespace {
+
+constexpr float kScanInterval = 0.15f;    // how often local objects are diffed
+constexpr float kDeepInterval = 2.5f;     // full save-string rescan (property edits)
+constexpr float kChangeInterval = 0.05f;  // outbound edit batching
+constexpr float kCursorInterval = 0.12f;  // cursor broadcast rate
+constexpr float kCursorExpiry = 6.f;      // forget a peer's cursor after this long
+constexpr size_t kSnapshotChunk = 200;    // objects per snapshot message
+constexpr size_t kMaxOutbox = 512;
+
+std::string trim(std::string value) {
+    while (!value.empty() && (value.front() == ' ' || value.front() == '\t' || value.front() == '\n' || value.front() == '\r')) {
+        value.erase(value.begin());
+    }
+    while (!value.empty() && (value.back() == ' ' || value.back() == '\t' || value.back() == '\n' || value.back() == '\r')) {
+        value.pop_back();
+    }
+    return value;
+}
+
+std::string toUpper(std::string value) {
+    for (auto& c : value) {
+        if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+    }
+    return value;
+}
+
+// The relay explains refusals in an `error` field; use it when there is one so
+// the player sees "Wrong password." instead of "HTTP 403".
+std::string relayError(web::WebResponse response, std::string fallback) {
+    auto json = Json::parse(response.string().unwrapOr(std::string()));
+    if (json) {
+        if (auto const* error = json->find("error")) {
+            auto message = error->asString();
+            if (!message.empty()) return message;
+        }
+    }
+    return fallback;
+}
+
+std::string randomSuffix() {
+    static std::mt19937 rng{std::random_device{}()};
+    std::uniform_int_distribution<int> dist(1000, 9999);
+    return std::to_string(dist(rng));
+}
+
+}  // namespace
+
+/* ------------------------------------------------------------------------- */
+/* Lifecycle                                                                  */
+/* ------------------------------------------------------------------------- */
+
+Session::Ptr& Session::current() {
+    static Ptr instance;
+    return instance;
+}
+
+Session::Ptr Session::ensure() {
+    auto& instance = current();
+    if (!instance) {
+        instance = std::make_shared<Session>();
+        instance->refreshSettings();
+    }
+    return instance;
+}
+
+void Session::shutdown() {
+    auto& instance = current();
+    if (instance) {
+        instance->stopRoom();
+        instance.reset();
+    }
+}
+
+void Session::refreshSettings() {
+    auto* mod = Mod::get();
+    if (!mod) return;
+
+    Settings next;
+    next.serverUrl = mod->getSettingValue<std::string>("server-url");
+    next.displayName = mod->getSettingValue<std::string>("display-name");
+    next.showCursors = mod->getSettingValue<bool>("show-cursors");
+    next.deepSync = mod->getSettingValue<bool>("deep-sync");
+    next.editThrottle = static_cast<float>(mod->getSettingValue<double>("edit-throttle"));
+
+    if (next.editThrottle < 0.05f) next.editThrottle = 0.05f;
+    if (next.editThrottle > 1.f) next.editThrottle = 1.f;
+    m_settings = std::move(next);
+}
+
+std::string Session::myName() const {
+    if (!m_settings.displayName.empty()) return m_settings.displayName;
+
+    auto* mod = Mod::get();
+    if (!mod) return "Player";
+
+    auto saved = mod->getSavedValue<std::string>("display-name", "");
+    if (!saved.empty()) return saved;
+
+    auto name = "Builder " + randomSuffix();
+    mod->setSavedValue<std::string>("display-name", name);
+    return name;
+}
+
+void Session::host(RoomOptions options) {
+    if (m_state == State::Connecting || m_state == State::WaitingForHost || m_state == State::Active) return;
+    if (!hasEditor()) {
+        fail("Open a level in the editor first.");
+        return;
+    }
+    requestRoom(true, {}, std::move(options));
+}
+
+void Session::join(std::string code, std::string password) {
+    if (m_state == State::Connecting || m_state == State::WaitingForHost || m_state == State::Active) return;
+    if (!hasEditor()) {
+        fail("Open a level in the editor first.");
+        return;
+    }
+    code = toUpper(trim(std::move(code)));
+    if (code.size() != 5) {
+        fail("Session codes are 5 characters long.");
+        return;
+    }
+    RoomOptions options;
+    options.password = std::move(password);
+    requestRoom(false, code, std::move(options));
+}
+
+void Session::fail(std::string message) {
+    ++m_generation;
+    m_outboxOverflow = false;
+    m_wantsPassword = false;
+    m_passwordCode.clear();
+    m_roomTitle.clear();
+    m_error = std::move(message);
+    m_state = State::Failed;
+    m_sendFailures = 0;
+    m_snapshotActive = false;
+    m_status = "Not connected";
+    m_token.clear();
+    m_code.clear();
+    m_polling = false;
+    m_sending = false;
+    m_clientId = 0;
+    m_hostId = 0;
+    m_seq = 0;
+    m_members.clear();
+    m_cursors.clear();
+    m_deferred.clear();
+    m_outbox.clear();
+    m_pendingAdds.clear();
+    m_pendingRemoves.clear();
+    m_pendingReplaces.clear();
+    m_pendingMoves.clear();
+    m_needsResync = false;
+    m_pendingMismatch = false;
+    m_pendingObjects.clear();
+    m_mismatchSummary.clear();
+    log::warn("Live Editor: {}", m_error);
+}
+
+void Session::stopRoom() {
+    ++m_generation;
+
+    if (!m_token.empty() && !m_code.empty() && !m_baseUrl.empty()) {
+        postJson(fmt::format("/api/rooms/{}/leave?token={}", m_code, m_token), Json::object(), nullptr);
+    }
+
+    m_state = State::Idle;
+    m_status = "Not connected";
+    m_error.clear();
+    m_roomTitle.clear();
+    m_wantsPassword = false;
+    m_passwordCode.clear();
+    ++m_roomsGeneration;
+    m_roomsLoading = false;
+    m_code.clear();
+    m_token.clear();
+    m_baseUrl.clear();
+    m_clientId = 0;
+    m_hostId = 0;
+    m_seq = 0;
+    m_members.clear();
+    m_polling = false;
+    m_sending = false;
+    m_sendFailures = 0;
+    m_snapshotActive = false;
+    m_outboxOverflow = false;
+    m_pollCooldown = 0.f;
+    m_sendCooldown = 0.f;
+    m_pollFailures = 0;
+    m_helloCooldown = 0.f;
+    m_needsResync = false;
+    m_pendingMismatch = false;
+    m_pendingObjects.clear();
+    m_mismatchSummary.clear();
+    m_outbox.clear();
+    m_pendingAdds.clear();
+    m_pendingRemoves.clear();
+    m_pendingReplaces.clear();
+    m_pendingMoves.clear();
+    m_cursors.clear();
+    m_deferred.clear();
+    resetTracked();
+}
+
+void Session::leave() {
+    stopRoom();
+}
+
+void Session::attach(EditorUI* ui, LevelEditorLayer* level) {
+    if (m_state != State::Idle) {
+        // A new editor was opened while a session was still around (the old
+        // editor was closed without a clean shutdown). The old ids are gone.
+        stopRoom();
+    }
+    m_ui = ui;
+    m_level = level;
+    refreshSettings();
+    resetTracked();
+}
+
+void Session::detach() {
+    stopRoom();
+    m_ui = nullptr;
+    m_level = nullptr;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Networking                                                                 */
+/* ------------------------------------------------------------------------- */
+
+void Session::requestRoom(bool create, std::string code, RoomOptions options) {
+    refreshSettings();
+    auto base = normaliseRelayUrl(m_settings.serverUrl);
+    if (base.empty()) {
+        fail("Set a relay server URL in the mod's settings first.");
+        return;
+    }
+
+    stopRoom();
+    m_baseUrl = base;
+    m_code = create ? std::string() : std::move(code);
+    m_state = State::Connecting;
+    m_status = create ? "Creating a session..." : "Joining...";
+    m_error.clear();
+
+    Json body = create ? proto::makeCreateRoom(myName(), options.title, options.password)
+                       : proto::makeJoinRoom(myName(), options.password);
+
+    auto path = create ? std::string("/api/rooms") : fmt::format("/api/rooms/{}/join", m_code);
+    std::weak_ptr<Session> weak = weak_from_this();
+    postJson(path, body, [weak, create](web::WebResponse response) {
+        if (auto self = weak.lock()) {
+            self->handleRoomResponse(std::move(response), create);
+        }
+    });
+}
+
+void Session::handleRoomResponse(web::WebResponse response, bool created) {
+    if (m_state != State::Connecting) return;
+
+    if (!response.ok()) {
+        auto code = response.code();
+        if (code == 403 && !created) {
+            // A locked room: keep the code so the UI can ask for the password
+            // and retry, instead of making the player type the code again.
+            auto message = relayError(response, "That room is locked. Ask the host for the password.");
+            auto lockedCode = m_code;
+            fail(message);
+            m_wantsPassword = true;
+            m_passwordCode = std::move(lockedCode);
+            return;
+        }
+        switch (code) {
+            case 404:
+                fail("No session with that code.");
+                break;
+            case 409:
+                fail("That session is full.");
+                break;
+            case 429:
+                fail("The relay is busy, try again in a moment.");
+                break;
+            case 0:
+                fail("Could not reach the relay. Check the server URL in the mod's settings.");
+                break;
+            default:
+                fail(fmt::format("The relay refused the request (HTTP {}).", response.code()));
+                break;
+        }
+        return;
+    }
+
+    auto text = response.string().unwrapOr(std::string());
+    auto json = Json::parse(text);
+    if (!json) {
+        fail("The relay sent a malformed response. Is that really a Live Editor relay?");
+        return;
+    }
+
+    auto info = proto::parseRoomInfo(*json);
+    if (!info.ok) {
+        fail(info.error);
+        return;
+    }
+
+    handleRoomInfo(info, created);
+}
+
+void Session::handleRoomInfo(proto::RoomInfo const& info, bool created) {
+    m_code = info.code;
+    m_token = info.token;
+    m_clientId = info.clientId;
+    m_hostId = info.hostId != 0 ? info.hostId : info.clientId;
+    m_seq = info.seq;
+    m_members = info.members;
+    m_roomTitle = info.title;
+    m_pollFailures = 0;
+    m_pollCooldown = 0.f;
+    m_helloCooldown = 0.f;
+    m_error.clear();
+    resetTracked();
+
+    if (Mod::get()) {
+        Mod::get()->setSavedValue<std::string>("last-code", m_code);
+    }
+
+    if (created) {
+        m_state = State::Active;
+        m_status = "hosting";
+        if (hasEditor()) {
+            // Give every object already in the level a session id so it can be
+            // sent to players that join later. Those objects travel in the
+            // snapshot, not as individual adds.
+            scanObjects(false);
+            m_pendingAdds.clear();
+        }
+    } else {
+        m_state = State::WaitingForHost;
+        m_status = "waiting for host";
+        m_needsResync = true;
+        enqueue(proto::makeHello());
+    }
+
+    log::info("Live Editor: {} room {} as client {}", created ? "created" : "joined", m_code, m_clientId);
+    maybeAdoptOnPromotion();
+}
+
+void Session::clearPasswordRequest() {
+    m_wantsPassword = false;
+    m_passwordCode.clear();
+}
+
+void Session::refreshRooms() {
+    refreshSettings();
+    auto base = normaliseRelayUrl(m_settings.serverUrl);
+    m_roomsLoading = true;
+    m_roomsError.clear();
+    uint32_t generation = ++m_roomsGeneration;
+
+    if (base.empty()) {
+        m_roomsLoading = false;
+        m_rooms = {};
+        m_roomsError = "Set a relay server first.";
+        return;
+    }
+
+    std::weak_ptr<Session> weak = weak_from_this();
+    async::spawn(
+        web::WebRequest().timeout(asp::Duration::fromSecs(12.0)).get(base + "/api/rooms"),
+        [weak, generation](web::WebResponse response) {
+            auto self = weak.lock();
+            if (!self || self->m_roomsGeneration != generation) return;
+            self->handleRoomsResponse(std::move(response));
+        });
+}
+
+void Session::handleRoomsResponse(web::WebResponse response) {
+    m_roomsLoading = false;
+
+    if (!response.ok()) {
+        m_rooms = {};
+        m_roomsError = response.code() == 0
+            ? "Could not reach the relay. Check the server address."
+            : fmt::format("The relay replied HTTP {}.", response.code());
+        return;
+    }
+
+    auto json = Json::parse(response.string().unwrapOr(std::string()));
+    if (!json) {
+        m_rooms = {};
+        m_roomsError = "The relay sent a malformed room list.";
+        return;
+    }
+
+    m_rooms = proto::parseRoomList(*json);
+    m_roomsError = m_rooms.ok ? std::string() : m_rooms.error;
+}
+
+void Session::maybeAdoptOnPromotion() {
+    if (m_state != State::WaitingForHost || !isHost() || !hasEditor()) return;
+
+    // The previous host left before we had its level.
+    if (m_members.size() > 1) {
+        // Everyone still here is using the old host's object ids. Taking over
+        // with a fresh id space would make them see every object again as a
+        // new one, so hand the room to a synced member instead.
+        log::warn("Live Editor: promoted before syncing, leaving so a synced member can host");
+        stopRoom();
+        m_state = State::Failed;
+        m_error = "The host left before your level was synced. Join the new session to keep building.";
+        return;
+    }
+
+    // Alone in the room: nobody else holds ids, so this editor becomes the
+    // reference and later joiners sync from it.
+    m_pendingObjects.clear();
+    m_snapshotActive = false;
+    m_pendingMismatch = false;
+    m_mismatchSummary.clear();
+    m_deferred.clear();
+    m_needsResync = false;
+    resetTracked();
+    m_state = State::Active;
+    m_status = "hosting";
+    m_scanCooldown = kScanInterval;
+    m_deepCooldown = kDeepInterval;
+    scanObjects(false);
+    // The level is already in the editor: never broadcast it as new objects.
+    m_pendingAdds.clear();
+    log::warn("Live Editor: the host left before the level was synced; this editor is now the host");
+}
+
+void Session::postJson(std::string const& path, Json const& body, std::function<void(web::WebResponse)> callback) {
+    if (m_baseUrl.empty()) return;
+    std::string url = m_baseUrl + path;
+    std::string payload = body.dump();
+
+    std::weak_ptr<Session> weak = weak_from_this();
+    async::spawn(
+        web::WebRequest()
+            .timeout(asp::Duration::fromSecs(30.0))
+            .header("Content-Type", "application/json")
+            .bodyString(payload)
+            .post(url),
+        [weak, callback = std::move(callback)](web::WebResponse response) mutable {
+            if (auto self = weak.lock()) {
+                if (callback) callback(std::move(response));
+            }
+        });
+}
+
+void Session::enqueue(Json message) {
+    if (m_state == State::Failed) return;
+
+    if (m_outbox.size() >= kMaxOutbox) {
+        // Drop a cursor update first; losing a cursor is harmless.
+        auto it = std::find_if(m_outbox.begin(), m_outbox.end(), [](Json const& queued) {
+            auto const* type = queued.find("type");
+            return type && type->asString() == "cursor";
+        });
+        if (it != m_outbox.end()) {
+            m_outbox.erase(it);
+        } else {
+            // Almost a minute of undeliverable edits: continuing would silently
+            // diverge the players' levels, so end the session instead. It cannot
+            // be closed from here because clear() would break the flush loop
+            // that is calling this, so tick() does it once the flush is done.
+            log::warn("Live Editor: relay queue full, ending the session");
+            m_outboxOverflow = true;
+            return;
+        }
+    }
+    m_outbox.push_back(std::move(message));
+}
+
+void Session::sendNext() {
+    if (m_sending || m_outbox.empty()) return;
+    if (m_token.empty() || m_code.empty() || m_baseUrl.empty()) return;
+    if (m_state != State::Active && m_state != State::WaitingForHost) return;
+
+    m_sending = true;
+    Json message = std::move(m_outbox.front());
+    m_outbox.pop_front();
+
+    std::string url = fmt::format("{}/api/rooms/{}/send?token={}", m_baseUrl, m_code, m_token);
+    std::string payload = message.dump();
+
+    // A dropped edit never comes back on its own, so everything except a
+    // cursor update is put back at the head of the queue and retried. Repeats
+    // are safe: the receiver ignores ids it already has.
+    auto const* type = message.find("type");
+    bool retryable = !type || type->asString() != "cursor";
+    uint32_t generation = m_generation;
+
+    std::weak_ptr<Session> weak = weak_from_this();
+    async::spawn(
+        web::WebRequest()
+            .timeout(asp::Duration::fromSecs(30.0))
+            .header("Content-Type", "application/json")
+            .bodyString(payload)
+            .post(url),
+        [weak, generation, retryable, message](web::WebResponse response) mutable {
+            auto self = weak.lock();
+            if (!self || self->m_generation != generation) return;
+
+            self->m_sending = false;
+            self->m_sendCooldown = 0.f;
+            if (response.ok()) {
+                self->m_sendFailures = 0;
+                return;
+            }
+
+            auto code = response.code();
+            if (code == 401 || code == 403 || code == 404 || code == 410) {
+                self->fail("The relay ended this session.");
+                return;
+            }
+            if (++self->m_sendFailures >= 6) {
+                self->fail("Lost the connection to the relay server.");
+                return;
+            }
+
+            log::warn("Live Editor: message not delivered (HTTP {}), retrying", code);
+            if (retryable) {
+                self->m_outbox.push_front(std::move(message));
+            }
+            self->m_sendCooldown = std::min(8.f, 0.5f + static_cast<float>(self->m_sendFailures));
+        });
+}
+
+void Session::pollNow() {
+    if (m_polling || m_token.empty() || m_code.empty() || m_baseUrl.empty()) return;
+    if (m_state != State::Active && m_state != State::WaitingForHost) return;
+
+    m_polling = true;
+    auto url = fmt::format("{}/api/rooms/{}/events?token={}&since={}", m_baseUrl, m_code, m_token, m_seq);
+
+    uint32_t generation = m_generation;
+    std::weak_ptr<Session> weak = weak_from_this();
+    async::spawn(
+        web::WebRequest().timeout(asp::Duration::fromSecs(45.0)).get(url),
+        [weak, generation](web::WebResponse response) {
+            auto self = weak.lock();
+            if (!self || self->m_generation != generation) return;
+            self->m_polling = false;
+            self->handlePollResponse(std::move(response));
+        });
+}
+
+void Session::handlePollResponse(web::WebResponse response) {
+    if (m_state != State::Active && m_state != State::WaitingForHost) return;
+
+    if (!response.ok()) {
+        auto code = response.code();
+        if (code == 401 || code == 403 || code == 404 || code == 410) {
+            fail("The relay ended this session.");
+            return;
+        }
+        if (++m_pollFailures >= 10) {
+            fail("Lost the connection to the relay server.");
+            return;
+        }
+        m_pollCooldown = std::min(8.f, 1.f + static_cast<float>(m_pollFailures) * 1.5f);
+        m_status = "reconnecting";
+        return;
+    }
+    m_pollFailures = 0;
+
+    auto text = response.string().unwrapOr(std::string());
+    auto json = Json::parse(text);
+    if (!json) {
+        m_pollCooldown = 0.5f;
+        return;
+    }
+
+    auto result = proto::parsePoll(*json);
+    if (!result.ok) {
+        fail(result.error);
+        return;
+    }
+
+    m_seq = std::max(m_seq, result.seq);
+    if (result.hostId != 0) m_hostId = result.hostId;
+    m_members = result.members;
+    m_pollCooldown = 0.f;
+
+    maybeAdoptOnPromotion();
+    if (m_state != State::Active && m_state != State::WaitingForHost) return;
+
+    // Forget objects the player deleted before any remote event is applied, so
+    // a remote move/replace/remove can never touch a released GameObject.
+    if (m_state == State::Active && hasEditor()) {
+        scanObjects(false);
+    }
+
+    if (result.reset && !isHost()) {
+        // The relay no longer has our backlog: restart from a fresh snapshot.
+        m_needsResync = true;
+        m_snapshotActive = false;
+        m_pendingObjects.clear();
+        m_pendingMismatch = false;
+        m_helloCooldown = 0.f;
+    }
+
+    for (auto const& event : result.events) {
+        if (m_state == State::Failed || m_state == State::Idle) break;
+        handleEvent(event);
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Events                                                                     */
+/* ------------------------------------------------------------------------- */
+
+void Session::handleEvent(proto::Event const& event) {
+    if (m_state == State::Failed || m_state == State::Idle) return;
+    if (event.to != 0 && event.to != m_clientId) return;
+    if (event.from != 0 && event.from == m_clientId) return;
+
+    // While waiting for the initial snapshot, buffer edits instead of applying
+    // them to a level we haven't reconciled yet; they are replayed right after
+    // the snapshot is adopted.
+    if (m_needsResync && m_state != State::Active) {
+        switch (event.type) {
+            case proto::EventType::Add:
+            case proto::EventType::Move:
+            case proto::EventType::Replace:
+            case proto::EventType::Remove:
+                // Bounded: a host that never finishes sending must not grow this
+                // without limit. Dropping the oldest only costs a resync.
+                if (m_deferred.size() >= 4096) {
+                    m_deferred.erase(m_deferred.begin());
+                }
+                m_deferred.push_back(event);
+                return;
+            default:
+                break;
+        }
+    }
+
+    switch (event.type) {
+        case proto::EventType::MemberJoin:
+            onMemberJoined(event.from, event.member);
+            break;
+        case proto::EventType::Hello:
+            if (isHost() && event.from != 0) sendSnapshotTo(event.from);
+            break;
+        case proto::EventType::MemberLeave:
+            // The poll response carries the authoritative member list.
+            break;
+        case proto::EventType::HostChange:
+            if (event.host != 0) m_hostId = event.host;
+            maybeAdoptOnPromotion();
+            break;
+        case proto::EventType::Snapshot:
+            onSnapshotChunk(event);
+            break;
+        case proto::EventType::Add:
+            applyAdds(event.objects);
+            break;
+        case proto::EventType::Move:
+            applyMove(event.transform);
+            break;
+        case proto::EventType::Replace:
+            applyReplace(event.replace);
+            break;
+        case proto::EventType::Remove:
+            applyRemoves(event.ids);
+            break;
+        case proto::EventType::Cursor: {
+            PeerCursor cursor;
+            cursor.position = CCPoint(static_cast<float>(event.x), static_cast<float>(event.y));
+            cursor.updatedAt = m_clock;
+            for (auto const& member : m_members) {
+                if (member.id == event.from) {
+                    cursor.member = member;
+                    break;
+                }
+            }
+            if (cursor.member.id == 0) {
+                cursor.member.id = event.from;
+                cursor.member.name = fmt::format("Player {}", event.from);
+            }
+            m_cursors[event.from] = cursor;
+            break;
+        }
+        case proto::EventType::Resync:
+            m_needsResync = true;
+            m_helloCooldown = 0.f;
+            break;
+        case proto::EventType::Error:
+            fail(event.text.empty() ? "The session ended." : event.text);
+            break;
+        case proto::EventType::Unknown:
+            break;
+    }
+}
+
+void Session::onMemberJoined(int clientId, proto::Member const& member) {
+    if (clientId != 0) {
+        bool known = false;
+        for (auto& existing : m_members) {
+            if (existing.id == clientId) {
+                existing = member;
+                known = true;
+                break;
+            }
+        }
+        if (!known && member.id != 0) m_members.push_back(member);
+    }
+
+    if (isHost() && clientId != 0 && clientId != m_clientId) {
+        sendSnapshotTo(clientId);
+    }
+}
+
+void Session::sendSnapshotTo(int clientId) {
+    if (!isHost() || m_state != State::Active || !hasEditor() || clientId == 0) return;
+
+    // Make sure objects created since the last scan are tracked first.
+    scanObjects(false);
+
+    std::vector<proto::SnapshotEntry> entries;
+    entries.reserve(m_tracked.size());
+    for (auto& [object, tracked] : m_tracked) {
+        if (!object) continue;
+        if (tracked.dirty) {
+            tracked.data = object->getSaveString(m_level);
+            tracked.dirty = false;
+            storeTransform(tracked, transformOf(object, tracked.id));
+        }
+        entries.push_back({tracked.id, tracked.data, static_cast<int>(object->m_editorLayer)});
+    }
+
+    const int total = static_cast<int>(entries.size());
+    if (entries.empty()) {
+        enqueue(proto::makeSnapshot(clientId, {}, 0, true));
+        log::info("Live Editor: sent an empty snapshot to client {}", clientId);
+        return;
+    }
+
+    for (size_t offset = 0; offset < entries.size(); offset += kSnapshotChunk) {
+        size_t end = std::min(entries.size(), offset + kSnapshotChunk);
+        std::vector<proto::SnapshotEntry> chunk(entries.begin() + static_cast<long>(offset), entries.begin() + static_cast<long>(end));
+        enqueue(proto::makeSnapshot(clientId, chunk, total, end == entries.size()));
+    }
+    log::info("Live Editor: sent {} objects to client {}", total, clientId);
+}
+
+void Session::onSnapshotChunk(proto::Event const& event) {
+    if (m_state == State::Active && !m_needsResync) return;
+    // While the player is answering the mismatch question the captured level
+    // must stay exactly as it was received.
+    if (m_pendingMismatch) return;
+
+    if (!m_snapshotActive) {
+        // A snapshot always starts here: never append to a half-received one.
+        m_pendingObjects.clear();
+        m_snapshotActive = true;
+    }
+    m_snapshotClock = m_clock;
+
+    m_pendingObjects.insert(m_pendingObjects.end(), event.objects.begin(), event.objects.end());
+    if (!event.snapshotDone) {
+        m_status = fmt::format("downloading level ({} objects)", m_pendingObjects.size());
+        return;
+    }
+
+    m_snapshotActive = false;
+    processPendingSnapshot();
+}
+
+void Session::processPendingSnapshot() {
+    if (!hasEditor()) {
+        m_pendingObjects.clear();
+        return;
+    }
+
+    std::vector<GameObject*> order;
+    auto local = collectLocal(order);
+    auto result = proto::reconcile(local, m_pendingObjects);
+
+    if (result.ok) {
+        adoptSnapshot(m_pendingObjects, order, local, result);
+        return;
+    }
+
+    // Keep this level exactly as received: accepting the host's version
+    // recreates these objects, and nothing else may be appended in between.
+    m_pendingMismatch = true;
+    m_snapshotActive = false;
+    m_mismatchSummary = proto::summariseReconcileFailure(result);
+    m_state = State::WaitingForHost;
+    m_status = "level mismatch";
+    log::warn("Live Editor: level mismatch ({})", m_mismatchSummary);
+}
+
+void Session::adoptSnapshot(std::vector<proto::SnapshotEntry> const& objects,
+                            std::vector<GameObject*> const& order,
+                            std::vector<std::string> const& data,
+                            proto::ReconcileResult const& result) {
+    resetTracked();
+    for (auto const& [id, index] : result.pairs) {
+        if (index >= order.size() || index >= data.size()) continue;
+        GameObject* object = order[index];
+        if (!object) continue;
+
+        Tracked tracked;
+        tracked.id = id;
+        tracked.data = data[index];
+        tracked.layer = object->m_editorLayer;
+        storeTransform(tracked, transformOf(object, id));
+        m_tracked[object] = std::move(tracked);
+        m_byId[id] = object;
+    }
+
+    m_counter = 0;
+    m_state = State::Active;
+    m_status = "live";
+    m_needsResync = false;
+    m_snapshotActive = false;
+    m_pendingMismatch = false;
+    m_pendingObjects.clear();
+    m_mismatchSummary.clear();
+    m_deepCooldown = kDeepInterval;
+    m_scanCooldown = kScanInterval;
+    m_error.clear();
+    replayDeferred();
+    log::info("Live Editor: synced {} objects", m_tracked.size());
+}
+
+void Session::acceptHostLevel() {
+    if (!hasEditor() || !m_pendingMismatch) {
+        m_pendingMismatch = false;
+        return;
+    }
+
+    // Take the captured level out first: recreating the objects runs editor
+    // code that may deliver more events, and those must not append to it.
+    auto objects = std::move(m_pendingObjects);
+    m_pendingObjects.clear();
+    m_pendingMismatch = false;
+    m_snapshotActive = false;
+
+    bool previous = m_applying;
+    m_applying = true;
+    if (m_ui) m_ui->deselectAll();
+    m_level->removeAllObjects();
+    resetTracked();
+
+    for (auto const& entry : objects) {
+        GameObject* object = createObjectFromData(entry.data);
+        if (object) registerRemote(object, entry.id, entry.data);
+    }
+    m_applying = previous;
+
+    m_counter = 0;
+    m_state = State::Active;
+    m_status = "live";
+    m_mismatchSummary.clear();
+    m_needsResync = false;
+    m_scanCooldown = kScanInterval;
+    m_deepCooldown = kDeepInterval;
+    replayDeferred();
+    log::info("Live Editor: replaced the local level with the host's ({} objects)", m_tracked.size());
+}
+
+void Session::rejectHostLevel() {
+    m_pendingMismatch = false;
+    m_pendingObjects.clear();
+    m_mismatchSummary.clear();
+    leave();
+}
+
+/* ------------------------------------------------------------------------- */
+/* Editor binding                                                             */
+/* ------------------------------------------------------------------------- */
+
+void Session::tick(float dt) {
+    m_clock += dt;
+
+    m_settingsCooldown -= dt;
+    if (m_settingsCooldown <= 0.f) {
+        m_settingsCooldown = 1.f;
+        refreshSettings();
+    }
+
+    if (m_state == State::Active || m_state == State::WaitingForHost) {
+        m_pollCooldown -= dt;
+        if (m_pollCooldown <= 0.f && !m_polling) pollNow();
+
+        m_sendCooldown -= dt;
+        if (m_sendCooldown <= 0.f) sendNext();
+
+        if (m_state == State::WaitingForHost) {
+            // A host that disconnects in the middle of the level would otherwise
+            // leave us waiting for chunks that never come.
+            if (m_snapshotActive && (m_clock - m_snapshotClock) > 10.f) {
+                m_snapshotActive = false;
+                m_pendingObjects.clear();
+                m_helloCooldown = 0.f;
+            }
+
+            m_helloCooldown -= dt;
+            // Ask again only when nothing is arriving and no question is on
+            // screen; a hello makes the host upload the whole level again.
+            if (m_helloCooldown <= 0.f && !m_snapshotActive && !m_pendingMismatch) {
+                m_helloCooldown = 4.f;
+                enqueue(proto::makeHello());
+            }
+        }
+    }
+
+    if (!hasEditor()) return;
+
+    if (m_state == State::Active) {
+        m_scanCooldown -= dt;
+        if (m_scanCooldown <= 0.f) {
+            m_scanCooldown = kScanInterval;
+            bool deep = false;
+            if (m_settings.deepSync) {
+                m_deepCooldown -= kScanInterval;
+                if (m_deepCooldown <= 0.f) {
+                    m_deepCooldown = kDeepInterval;
+                    deep = true;
+                }
+            }
+            scanObjects(deep);
+        }
+    }
+
+    m_changeCooldown -= dt;
+    if (m_changeCooldown <= 0.f) flushChanges();
+
+    if (m_outboxOverflow) {
+        m_outboxOverflow = false;
+        fail("The relay is not keeping up, so the session was closed.");
+        return;
+    }
+
+    tickCursor(dt);
+
+    for (auto it = m_cursors.begin(); it != m_cursors.end();) {
+        if (m_clock - it->second.updatedAt > kCursorExpiry) {
+            it = m_cursors.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+void Session::tickCursor(float dt) {
+    if (!m_settings.showCursors || m_state != State::Active) return;
+
+    m_cursorCooldown -= dt;
+    if (m_cursorCooldown > 0.f) return;
+    m_cursorCooldown = kCursorInterval;
+
+#if defined(GEODE_IS_WINDOWS) || defined(GEODE_IS_MACOS)
+    auto mouse = cocos::getMousePos();
+    if (std::abs(mouse.x) > 100000.f || std::abs(mouse.y) > 100000.f) return;
+    auto local = m_level->convertToNodeSpace(mouse);
+    if (std::abs(local.x - m_lastCursor.x) < 1.f && std::abs(local.y - m_lastCursor.y) < 1.f) return;
+    m_lastCursor = local;
+    enqueue(proto::makeCursor(local.x, local.y));
+#endif
+}
+
+std::vector<PeerCursor> Session::cursors() const {
+    std::vector<PeerCursor> result;
+    result.reserve(m_cursors.size());
+    for (auto const& [id, cursor] : m_cursors) {
+        result.push_back(cursor);
+    }
+    return result;
+}
+
+void Session::scanObjects(bool deep) {
+    if (!hasEditor() || m_applying) return;
+
+    auto* objects = m_level->getAllObjects();
+    if (!objects) return;
+
+    m_seen.clear();
+    unsigned count = objects->count();
+    m_seen.reserve(static_cast<size_t>(count) * 2 + 16);
+
+    for (unsigned i = 0; i < count; ++i) {
+        auto* object = static_cast<GameObject*>(objects->objectAtIndex(i));
+        if (!object) continue;
+        m_seen.insert(object);
+
+        auto it = m_tracked.find(object);
+        if (it == m_tracked.end()) {
+            registerLocal(object);
+            continue;
+        }
+
+        auto& tracked = it->second;
+        auto current = transformOf(object, tracked.id);
+        if (!transformMatches(tracked, current)) {
+            storeTransform(tracked, current);
+            tracked.dirty = true;
+            tracked.dirtySince = m_clock;
+        }
+
+        if (tracked.dirty && (m_clock - tracked.dirtySince) >= m_settings.editThrottle) {
+            tracked.dirty = false;
+            tracked.layer = object->m_editorLayer;
+            tracked.data = object->getSaveString(m_level);
+            auto settled = transformOf(object, tracked.id);
+            storeTransform(tracked, settled);
+            m_pendingMoves[tracked.id] = settled;
+        }
+
+        if (deep && !tracked.dirty) {
+            auto data = object->getSaveString(m_level);
+            if (data != tracked.data) {
+                tracked.data = data;
+                m_pendingReplaces[tracked.id] = proto::SnapshotEntry{tracked.id, data, static_cast<int>(object->m_editorLayer)};
+            }
+        }
+    }
+
+    for (auto it = m_tracked.begin(); it != m_tracked.end();) {
+        if (m_seen.find(it->first) == m_seen.end()) {
+            m_pendingRemoves.push_back(it->second.id);
+            m_byId.erase(it->second.id);
+            m_pendingMoves.erase(it->second.id);
+            m_pendingReplaces.erase(it->second.id);
+            it = m_tracked.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+void Session::registerLocal(GameObject* object) {
+    if (m_applying || m_clientId == 0 || !m_level || m_state != State::Active) return;
+
+    auto id = nextObjectId();
+    auto data = object->getSaveString(m_level);
+
+    Tracked tracked;
+    tracked.id = id;
+    tracked.data = data;
+    tracked.layer = object->m_editorLayer;
+    storeTransform(tracked, transformOf(object, id));
+
+    m_tracked.emplace(object, std::move(tracked));
+    m_byId[id] = object;
+    m_pendingAdds.push_back(proto::SnapshotEntry{id, data, static_cast<int>(object->m_editorLayer)});
+}
+
+void Session::registerRemote(GameObject* object, proto::ObjectId id, std::string data) {
+    if (!object || id == proto::kInvalidId) return;
+
+    Tracked tracked;
+    tracked.id = id;
+    tracked.data = std::move(data);
+    tracked.layer = object->m_editorLayer;
+    storeTransform(tracked, transformOf(object, id));
+
+    m_tracked[object] = std::move(tracked);
+    m_byId[id] = object;
+}
+
+void Session::forget(GameObject* object) {
+    auto it = m_tracked.find(object);
+    if (it == m_tracked.end()) return;
+    m_byId.erase(it->second.id);
+    m_pendingMoves.erase(it->second.id);
+    m_pendingReplaces.erase(it->second.id);
+    m_tracked.erase(it);
+}
+
+GameObject* Session::objectFor(proto::ObjectId id) const {
+    auto it = m_byId.find(id);
+    return it == m_byId.end() ? nullptr : it->second;
+}
+
+bool Session::isSelected(GameObject* object) const {
+    if (!m_ui || !object) return false;
+    if (m_ui->m_selectedObject == object) return true;
+    auto* selected = m_ui->m_selectedObjects;
+    if (!selected) return false;
+    for (unsigned i = 0; i < selected->count(); ++i) {
+        if (selected->objectAtIndex(i) == object) return true;
+    }
+    return false;
+}
+
+void Session::deselect(GameObject* object) {
+    if (!m_ui || !object) return;
+    if (isSelected(object)) {
+        m_ui->deselectObject(object);
+    }
+}
+
+GameObject* Session::createObjectFromData(std::string const& data) {
+    if (!m_level || data.empty()) return nullptr;
+
+    std::string single = data;
+    if (single.back() != ';') single.push_back(';');
+
+    // noUndo = true (remote edits stay out of the undo stack), noLimit = false.
+    CCArray* created = m_level->createObjectsFromString(single, true, false);
+    if (!created || created->count() == 0) return nullptr;
+    return static_cast<GameObject*>(created->objectAtIndex(0));
+}
+
+void Session::applyAdds(std::vector<proto::SnapshotEntry> const& objects) {
+    if (!hasEditor()) return;
+
+    bool previous = m_applying;
+    m_applying = true;
+    for (auto const& entry : objects) {
+        if (entry.id == proto::kInvalidId || m_byId.find(entry.id) != m_byId.end()) continue;
+        GameObject* object = createObjectFromData(entry.data);
+        if (!object) {
+            log::warn("Live Editor: could not recreate remote object {}", entry.id);
+            continue;
+        }
+        registerRemote(object, entry.id, entry.data);
+    }
+    m_applying = previous;
+}
+
+void Session::applyMove(proto::Transform const& transform) {
+    if (!hasEditor()) return;
+    GameObject* object = objectFor(transform.id);
+    if (!object) return;
+
+    bool previous = m_applying;
+    m_applying = true;
+    setTransform(object, transform);
+
+    auto it = m_tracked.find(object);
+    if (it != m_tracked.end()) {
+        storeTransform(it->second, transformOf(object, it->second.id));
+        it->second.dirty = false;
+        it->second.data = object->getSaveString(m_level);
+    }
+    m_applying = previous;
+}
+
+void Session::applyReplace(proto::SnapshotEntry const& entry) {
+    if (!hasEditor() || entry.id == proto::kInvalidId) return;
+
+    bool previous = m_applying;
+    m_applying = true;
+
+    GameObject* existing = objectFor(entry.id);
+    if (existing) {
+        deselect(existing);
+        forget(existing);
+        if (m_ui) {
+            m_ui->deleteObject(existing, true);
+        } else {
+            m_level->removeObject(existing, true);
+        }
+    }
+
+    GameObject* object = createObjectFromData(entry.data);
+    if (object) {
+        registerRemote(object, entry.id, entry.data);
+    } else {
+        log::warn("Live Editor: could not apply an edit to object {}", entry.id);
+    }
+    m_applying = previous;
+}
+
+void Session::applyRemoves(std::vector<proto::ObjectId> const& ids) {
+    if (!hasEditor()) return;
+
+    bool previous = m_applying;
+    m_applying = true;
+    for (auto id : ids) {
+        GameObject* object = objectFor(id);
+        if (!object) continue;
+        deselect(object);
+        forget(object);
+        if (m_ui) {
+            m_ui->deleteObject(object, true);
+        } else {
+            m_level->removeObject(object, true);
+        }
+    }
+    m_applying = previous;
+}
+
+void Session::flushChanges() {
+    if (m_state != State::Active) return;
+    if (m_pendingAdds.empty() && m_pendingRemoves.empty() && m_pendingMoves.empty() && m_pendingReplaces.empty()) {
+        return;
+    }
+    m_changeCooldown = kChangeInterval;
+
+    if (!m_pendingAdds.empty()) {
+        for (size_t offset = 0; offset < m_pendingAdds.size(); offset += 64) {
+            size_t end = std::min(m_pendingAdds.size(), offset + 64);
+            std::vector<proto::SnapshotEntry> chunk(
+                m_pendingAdds.begin() + static_cast<long>(offset),
+                m_pendingAdds.begin() + static_cast<long>(end));
+            enqueue(proto::makeAdd(chunk));
+        }
+        m_pendingAdds.clear();
+    }
+
+    for (auto const& [id, transform] : m_pendingMoves) {
+        enqueue(proto::makeMove(transform));
+    }
+    m_pendingMoves.clear();
+
+    for (auto const& [id, entry] : m_pendingReplaces) {
+        enqueue(proto::makeReplace(entry));
+    }
+    m_pendingReplaces.clear();
+
+    if (!m_pendingRemoves.empty()) {
+        for (size_t offset = 0; offset < m_pendingRemoves.size(); offset += 128) {
+            size_t end = std::min(m_pendingRemoves.size(), offset + 128);
+            std::vector<proto::ObjectId> chunk(
+                m_pendingRemoves.begin() + static_cast<long>(offset),
+                m_pendingRemoves.begin() + static_cast<long>(end));
+            enqueue(proto::makeRemove(chunk));
+        }
+        m_pendingRemoves.clear();
+    }
+}
+
+std::vector<std::string> Session::collectLocal(std::vector<GameObject*>& order) const {
+    order.clear();
+    std::vector<std::string> data;
+    if (!m_level) return data;
+
+    auto* objects = m_level->getAllObjects();
+    if (!objects) return data;
+
+    unsigned count = objects->count();
+    order.reserve(count);
+    data.reserve(count);
+    for (unsigned i = 0; i < count; ++i) {
+        auto* object = static_cast<GameObject*>(objects->objectAtIndex(i));
+        if (!object) continue;
+        order.push_back(object);
+        data.push_back(object->getSaveString(m_level));
+    }
+    return data;
+}
+
+bool Session::transformMatches(Tracked const& tracked, proto::Transform const& transform) {
+    return tracked.x == transform.x && tracked.y == transform.y
+        && tracked.rotation == transform.rotation
+        && tracked.rotationX == transform.rotationX
+        && tracked.rotationY == transform.rotationY
+        && tracked.scaleX == transform.scaleX
+        && tracked.scaleY == transform.scaleY
+        && tracked.flipX == transform.flipX
+        && tracked.flipY == transform.flipY
+        && tracked.layer == transform.layer;
+}
+
+void Session::storeTransform(Tracked& tracked, proto::Transform const& transform) {
+    tracked.x = transform.x;
+    tracked.y = transform.y;
+    tracked.rotation = transform.rotation;
+    tracked.rotationX = transform.rotationX;
+    tracked.rotationY = transform.rotationY;
+    tracked.scaleX = transform.scaleX;
+    tracked.scaleY = transform.scaleY;
+    tracked.flipX = transform.flipX;
+    tracked.flipY = transform.flipY;
+    tracked.layer = transform.layer;
+}
+
+namespace {
+// Applies a remote move to the editor's own bookkeeping. LevelEditorLayer::objectMoved
+// is exported by Geometry Dash on Android and macOS, but the Windows build of 2.2091
+// has no binding for it, so there we refresh the object's section through the
+// virtual that every platform exports.
+void notifyObjectMoved(LevelEditorLayer* level, GameObject* object) {
+#ifdef GEODE_IS_WINDOWS
+    level->updateObjectSection(object);
+#else
+    level->objectMoved(object);
+#endif
+}
+} // namespace
+
+void Session::setTransform(GameObject* object, proto::Transform const& transform) {
+    if (!m_level) return;
+
+    object->setPosition(CCPoint(static_cast<float>(transform.x), static_cast<float>(transform.y)));
+    object->setRotation(transform.rotation);
+    object->setRotationX(transform.rotationX);
+    object->setRotationY(transform.rotationY);
+    object->setScaleX(transform.scaleX);
+    object->setScaleY(transform.scaleY);
+    object->setFlipX(transform.flipX);
+    object->setFlipY(transform.flipY);
+    notifyObjectMoved(m_level, object);
+}
+
+proto::Transform Session::transformOf(GameObject* object, proto::ObjectId id) const {
+    proto::Transform transform;
+    transform.id = id;
+    transform.x = object->getPositionX();
+    transform.y = object->getPositionY();
+    transform.rotation = object->getRotation();
+    transform.rotationX = object->getRotationX();
+    transform.rotationY = object->getRotationY();
+    transform.scaleX = object->getScaleX();
+    transform.scaleY = object->getScaleY();
+    transform.flipX = object->isFlipX();
+    transform.flipY = object->isFlipY();
+    transform.layer = object->m_editorLayer;
+    return transform;
+}
+
+proto::ObjectId Session::nextObjectId() {
+    return proto::makeObjectId(m_clientId, ++m_counter);
+}
+
+void Session::replayDeferred() {
+    if (m_deferred.empty()) return;
+    auto deferred = std::move(m_deferred);
+    m_deferred.clear();
+    m_needsResync = false;
+    for (auto const& event : deferred) {
+        handleEvent(event);
+    }
+}
+
+void Session::resetTracked() {
+    m_tracked.clear();
+    m_byId.clear();
+    m_seen.clear();
+    m_counter = 0;
+    m_pendingAdds.clear();
+    m_pendingRemoves.clear();
+    m_pendingReplaces.clear();
+    m_pendingMoves.clear();
+    m_scanCooldown = 0.f;
+    m_deepCooldown = kDeepInterval;
+}
+
+}  // namespace liveedit

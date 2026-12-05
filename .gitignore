@@ -1,0 +1,9 @@
+build/
+build-*/
+.build-cache/
+*.geode
+!dist/*.geode
+.DS_Store
+.vscode/
+.idea/
+node_modules/

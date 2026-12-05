@@ -1,0 +1,40 @@
+LIVE EDITOR - START HERE
+========================
+
+There are three kinds of file here:
+
+  buffy.live-editor-<platform>.geode   the mod        (install this)
+  live-editor-relay.js                 the server     (one person runs it)
+  Start Relay / start-relay-mac        launcher for it (double-click)
+
+IF YOU ARE HOSTING THE SESSION
+  1. Install Node.js LTS from https://nodejs.org - one time only,
+     nobody else needs it.
+  2. Double-click "Start Relay (Windows).bat" (or "Start Relay (Mac).command").
+     A window opens and shows one address, for example:
+
+         192.168.1.20:3004
+
+     Leave that window open while you play.
+  3. Install the .geode, open a level in the editor, press the LIVE chip
+     (it finds a free corner), then Server setup.
+  4. Press Paste, then Test. "Relay reached" means it works.
+  5. Press Host a session, then send your friend the address from step 2.
+
+IF YOU ARE JOINING
+  1. Install the .geode (nothing else to install).
+  2. Ask the host for the address.
+  3. Open the editor, press LIVE, then Server setup.
+  4. Press Paste (or type the address), then Test.
+  5. Press Browse rooms and tap the room that is yours.
+
+UPDATES
+  The mod updates itself from the relay. To publish a new version, replace the
+  .geode files and updates.json in this folder with the new ones - everyone
+  connected to the relay picks it up and installs it for their next launch.
+
+If the address starts with 192.168. it only works on the same Wi-Fi.
+For playing over the internet, the host needs to use a tunnel - see the
+"Playing over the internet" section of README.md.
+
+Full guide: README.md

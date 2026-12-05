@@ -1,0 +1,16 @@
+{
+  "latest": "1.4.0",
+  "notes": "Build levels together in real time. Named rooms, private password rooms, a double-click relay launcher - and it updates itself from the relay.",
+  "files": {
+    "windows": {
+      "url": "/download/buffy.live-editor-windows-x64.geode",
+      "sha256": "d53fdc66af23b415c9ea1f983631e32a3dbb08ddfd6ac427717b26ed8191f06c",
+      "size": 456231
+    },
+    "android64": {
+      "url": "/download/buffy.live-editor-android64.geode",
+      "sha256": "a4e9391ddb62bacb8b545f7d8b92b6af94fdfca7b25f11541f8ab43b712b7fdb",
+      "size": 436481
+    }
+  }
+}
