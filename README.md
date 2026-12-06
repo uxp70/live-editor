@@ -51,7 +51,7 @@ All of these are in [`dist/`](dist/):
 | --- | --- |
 | A Windows player | [`buffy.live-editor-windows-x64.geode`](dist/buffy.live-editor-windows-x64.geode) |
 | An Android player (64-bit) | [`buffy.live-editor-android64.geode`](dist/buffy.live-editor-android64.geode) |
-| The host | the whole [`dist/`](dist/) folder: **Start Relay**, [`live-editor-relay.js`](dist/live-editor-relay.js), [`updates.json`](dist/updates.json) and the `.geode` packages |
+| The host | the whole [`dist/`](dist/) folder: **Start Relay**, [`live-editor-relay.js`](dist/live-editor-relay.js) and the `.geode` packages (plus [`updates.json`](dist/updates.json) for the fallback update source) |
 
 Every `.geode` has a `.sha256` file next to it if you want to check the download.
 32-bit Android and macOS builds are made by the [CI workflow](#build-it-online);
@@ -281,41 +281,47 @@ Other editor behaviour:
 
 ## Updates: automatic
 
-**Yes — the mod updates itself.** There is no update button and no version
-number to compare. The relay that already connects your games also serves the
-newest build.
+**Yes — the mod updates itself from the GitHub releases.** There is no update
+button and no version number to compare.
 
 How it works:
 
-1. When you open the editor, the mod asks your relay for `/updates.json`.
-   A successful **Test** in Server setup also starts a check.
-2. If the manifest names a newer version for your platform, the mod downloads
-   that `.geode` from the same relay.
-3. It checks the download's **size** and **SHA-256** against the manifest. A
+1. When you open the editor, the mod asks GitHub for the newest release
+   (`/repos/uxp70/live-editor/releases/latest`). A successful **Test** in
+   Server setup also starts a check.
+2. If that release is newer than the installed mod, an **Update Live Editor?**
+   prompt shows both versions. **Update** downloads the release's `.geode` for
+   your platform from the release itself; **Later** keeps the current build and
+   the prompt returns the next time the game starts.
+3. It checks the download's **size** and **SHA-256** against the release. A
    mismatch is thrown away and nothing is installed.
 4. The package is written next to the installed mod, read back and hashed, then
    renamed into place. **Geode loads it the next time the game starts.**
 5. The footer of Server setup shows the version in use and the last result:
-   `up to date`, `downloaded v1.4.3 - restart to apply it`, and so on.
+   `up to date`, `v1.4.5 is available`, `downloaded v1.4.5 - restart to apply
+   it`, and so on.
 
 Controls and details:
 
 - **Install updates automatically** in the mod's settings (on by default) turns
-  this off. The installed version is then kept.
+  the check and the prompt off. The installed version is then kept.
+- If GitHub cannot be reached, the updater falls back to your relay's
+  `/updates.json`, so a host who keeps the packages beside the relay can still
+  deliver them.
 - If the platform keeps the running `.geode` locked, the verified download is
   saved in the mod's save folder under `updates/`, and the game shows a
   notification telling you to drag it into `geode/mods`.
-- Only **Windows 64-bit** and **Android 64-bit** are in the manifest. macOS and
-  32-bit Android builds are installed by hand.
-- Updates come from **your** relay. Do not point the game at a relay run by
-  someone whose mod files you would not accept.
+- Only **Windows 64-bit** and **Android 64-bit** are in the release packages.
+  macOS and 32-bit Android builds are installed by hand.
+- Updates are installed from the release published by this repository, so
+  there is no relay to trust for them.
 
-**For the host publishing an update:** put the new `.geode` files and a new
-`updates.json` in the relay folder. Both build scripts run
-[`scripts/make-updates.py`](scripts/make-updates.py), which writes the manifest
-from the packages (version, size and SHA-256) and refuses to list a package
-whose own `mod.json` is a different version. The relay prints the version it
-serves when it starts.
+**For the maintainer publishing an update:** bump `mod.json`, push, let CI
+build the packages into `dist/`, and run
+[`scripts/make-release.sh`](scripts/make-release.sh). That publishes the release
+whose tag every install compares against, with the `.geode` assets clients
+download. [`scripts/make-updates.py`](scripts/make-updates.py) still regenerates
+`dist/updates.json`, which the relay serves as the fallback source.
 
 ---
 
@@ -408,8 +414,8 @@ node live-editor-relay.js
 
 That is also what a hosting platform needs: set `PUBLIC_URL` to the platform's
 `https://` domain and the panel stops advertising a `192.168` address. Keep the
-newest `.geode` files and `updates.json` beside the relay, so auto-update keeps
-working over the public address.
+newest `.geode` files and `updates.json` beside the relay: they are the
+fallback update source when GitHub cannot be reached.
 
 ---
 
@@ -578,4 +584,4 @@ scripts/      pinned Android/Windows builds and the manifest generator
 | Edit settle delay | `0.2` s | Delay before an edit is broadcast |
 | Sync object property edits | on | Periodic full rescan for trigger/colour/group changes |
 | Show other players' cursors | on | Coloured cursors for other players |
-| Install updates automatically | on | Take new builds from the relay (see [Updates](#updates-automatic)) |
+| Install updates automatically | on | Prompt for, download and install newer GitHub releases (see [Updates](#updates-automatic)) |

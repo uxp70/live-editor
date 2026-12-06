@@ -40,9 +40,10 @@ ANDROID
   "not a valid Geode mod". Use Geode 6.1.0 or newer.
 
 UPDATES
-  The mod updates itself from the relay. To publish a new version, replace the
-  .geode files and updates.json in this folder with the new ones - everyone
-  connected to the relay picks it up for their next launch.
+  The mod updates itself from the GitHub releases: opening the editor asks
+  GitHub for the newest release and offers to install it. Keep the .geode files
+  and updates.json in this folder too - they are the fallback when GitHub
+  cannot be reached.
 
 FRIENDS NOT ON YOUR WI-FI?
   192.168.x.x only works on the same network. The relay panel does the rest:

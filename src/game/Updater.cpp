@@ -21,11 +21,20 @@ namespace liveedit::update {
 
 namespace {
 
+// The public releases are the canonical update source: no relay has to be
+// running, and every install checks the same place.
+constexpr char const* kReleaseEndpoint =
+    "https://api.github.com/repos/uxp70/live-editor/releases/latest";
+
 struct State {
     bool checked = false;
     bool busy = false;
     bool installed = false;
+    bool prompted = false;
     std::string status = "not checked yet";
+    std::string availableVersion;
+    std::string availableBase;
+    Manifest pending;
 };
 
 State& state() {
@@ -39,8 +48,8 @@ std::string platformKey() {
 #elif defined(GEODE_IS_ANDROID64)
     return "android64";
 #else
-    // macOS and 32-bit Android builds come from the CI workflow and are not
-    // part of the packages the relay ships, so there is nothing to install.
+    // macOS and 32-bit Android builds are not part of the release packages, so
+    // there is nothing to download.
     return std::string();
 #endif
 }
@@ -66,13 +75,125 @@ void fail(std::string message) {
     log::warn("Live Editor update: {}", state().status);
 }
 
+// A newer release was found. Only offer it when this platform has a package
+// with a checksum: asking and then failing would be worse than saying so.
+void offer(std::string base, Manifest const& manifest) {
+    auto& s = state();
+    s.busy = false;
+
+    auto package = packageFor(manifest, platformKey());
+    if (!package.valid()) {
+        s.status = fmt::format("v{} is available - install it by hand", manifest.version);
+        log::info("Live Editor update: {}", s.status);
+        return;
+    }
+    if (package.sha256.empty()) {
+        s.status = fmt::format("v{} is available but has no checksum", manifest.version);
+        log::warn("Live Editor update: {}", s.status);
+        return;
+    }
+
+    if (s.availableVersion != manifest.version) s.prompted = false;
+    s.availableVersion = manifest.version;
+    s.availableBase = std::move(base);
+    s.pending = manifest;
+    s.status = fmt::format("v{} is available", manifest.version);
+    log::info("Live Editor update: {}", s.status);
+}
+
+void checkRelay(std::string base, bool fallback);
+
+void checkGithub(std::string const& relayBase) {
+    auto request = web::WebRequest().timeout(asp::Duration::fromSecs(15.0));
+    request.header("Accept", "application/vnd.github+json");
+    request.header("User-Agent", "live-editor-mod");
+
+    async::spawn(request.get(kReleaseEndpoint),
+                 [relayBase](web::WebResponse response) {
+        auto& s = state();
+
+        if (!response.ok()) {
+            if (!relayBase.empty()) {
+                checkRelay(relayBase, true);
+                return;
+            }
+            s.busy = false;
+            // Not marked as checked: a temporary outage should be retried by
+            // the next check instead of staying broken for the whole session.
+            s.checked = false;
+            s.status = fmt::format("the update check failed (HTTP {})", response.code());
+            log::info("Live Editor update: {}", s.status);
+            return;
+        }
+
+        auto manifest = parseRelease(response.string().unwrapOr(std::string()));
+        if (!manifest.ok) {
+            if (!relayBase.empty()) {
+                checkRelay(relayBase, true);
+                return;
+            }
+            s.busy = false;
+            s.checked = false;
+            s.status = manifest.error;
+            log::warn("Live Editor update: {}", s.status);
+            return;
+        }
+
+        if (!isNewer(currentVersion(), manifest.version)) {
+            s.busy = false;
+            s.status = "up to date";
+            return;
+        }
+
+        offer(std::string(), manifest);
+    });
+}
+
+// The relay manifest is the older update path and the fallback when GitHub
+// cannot be reached. A relay from before the feature simply has no file.
+void checkRelay(std::string base, bool fallback) {
+    auto& s = state();
+
+    async::spawn(web::WebRequest().timeout(asp::Duration::fromSecs(15.0)).get(base + "/updates.json"),
+                 [base, fallback](web::WebResponse response) {
+        auto& s = state();
+
+        if (!response.ok()) {
+            s.busy = false;
+            s.checked = false;
+            s.status = response.code() == 404
+                ? "the update check found no update information"
+                : fmt::format("the update check failed (HTTP {})", response.code());
+            log::info("Live Editor update: {}{}", s.status, fallback ? " (relay fallback)" : "");
+            return;
+        }
+
+        auto manifest = parseManifest(response.string().unwrapOr(std::string()));
+        if (!manifest.ok) {
+            s.busy = false;
+            s.checked = false;
+            s.status = manifest.error;
+            log::warn("Live Editor update: {}", s.status);
+            return;
+        }
+
+        if (!isNewer(currentVersion(), manifest.version)) {
+            s.busy = false;
+            s.status = "up to date";
+            return;
+        }
+
+        offer(base, manifest);
+    });
+}
+
 void installPackage(std::string const& base, Manifest const& manifest) {
     auto& s = state();
     auto package = packageFor(manifest, platformKey());
 
     if (!package.valid()) {
         s.busy = false;
-        s.status = "the relay has no build for this platform";
+        s.status = "the release has no build for this platform";
         log::info("Live Editor update: {}", s.status);
         return;
     }
@@ -195,52 +316,33 @@ void checkForUpdates(bool force) {
     }
 
     auto base = normaliseRelayUrl(mod->getSettingValue<std::string>("server-url"));
-    if (base.empty()) {
-        s.checked = true;
-        s.status = "no relay address set";
-        return;
-    }
 
     s.checked = true;
     s.busy = true;
     s.status = "checking for a newer build...";
 
-    async::spawn(web::WebRequest().timeout(asp::Duration::fromSecs(15.0)).get(base + "/updates.json"),
-                 [base](web::WebResponse response) {
-        auto& s = state();
+    checkGithub(base);
+}
 
-        if (!response.ok()) {
-            s.busy = false;
-            // Not marked as checked: fixing the relay address in Server setup
-            // must let the next check try again.
-            s.checked = false;
-            // A relay from before this feature simply has no update file.
-            s.status = response.code() == 404
-                ? "the relay has no update information"
-                : fmt::format("the update check failed (HTTP {})", response.code());
-            log::info("Live Editor update: {}", s.status);
-            return;
-        }
+std::string takeUpdatePrompt() {
+    auto& s = state();
+    if (s.availableVersion.empty() || s.prompted || s.busy || s.installed) return {};
+    s.prompted = true;
+    return s.availableVersion;
+}
 
-        auto manifest = parseManifest(response.string().unwrapOr(std::string()));
-        if (!manifest.ok) {
-            s.busy = false;
-            s.checked = false;
-            s.status = manifest.error;
-            log::warn("Live Editor update: {}", s.status);
-            return;
-        }
+void installAvailable() {
+    auto& s = state();
+    if (s.busy || s.installed || !s.pending.ok || s.availableVersion.empty()) return;
 
-        auto current = currentVersion();
-        if (!isNewer(current, manifest.version)) {
-            s.busy = false;
-            s.status = "up to date";
-            return;
-        }
+    s.busy = true;
+    auto manifest = s.pending;
+    auto base = s.availableBase;
+    s.pending = {};
+    s.availableVersion.clear();
+    s.availableBase.clear();
 
-        s.busy = true;
-        installPackage(base, manifest);
-    });
+    installPackage(base, manifest);
 }
 
 std::string const& status() {

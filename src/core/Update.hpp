@@ -37,6 +37,22 @@ struct Manifest {
 
 Manifest parseManifest(std::string_view json);
 
+// Parses one release from the GitHub REST API (`/releases/latest`):
+//
+//   {
+//     "tag_name": "v1.4.5",
+//     "assets": [
+//       { "name": "buffy.live-editor-windows-x64.geode",
+//         "browser_download_url": "https://github.com/.../....geode",
+//         "size": 442382, "digest": "sha256:..." }
+//     ]
+//   }
+//
+// The first `.geode` whose name says windows or android64 becomes that
+// platform's package; everything else (the host zip, `.sha256` sidecars) is
+// ignored. The digest is what the download is checked against.
+Manifest parseRelease(std::string_view json);
+
 // Compares dotted numeric versions: "1.10.0" is newer than "1.9.9", "v1.4" and
 // "1.4.0" are the same, and a pre-release suffix is ignored.
 int compareVersions(std::string_view a, std::string_view b);

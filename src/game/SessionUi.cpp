@@ -320,6 +320,7 @@ public:
         refreshChip();
         refreshCursors();
         refreshMismatch();
+        refreshUpdate();
     }
 
 private:
@@ -480,6 +481,31 @@ private:
         node->addChild(label);
 
         return node;
+    }
+
+    // A newer GitHub release was found while this session was open. The
+    // updater only reports it; the prompt is shown here, on the game's own
+    // main loop, so the popup is never created from a network callback.
+    void refreshUpdate() {
+        auto available = update::takeUpdatePrompt();
+        if (available.empty()) return;
+
+        std::string current;
+        if (auto* mod = Mod::get()) current = mod->getVersion().toNonVString(false);
+
+        createQuickPopup(
+            "Update Live Editor?",
+            fmt::format("v{} is available - you have v{}. Download and install it now? "
+                        "The new build is used the next time Geometry Dash starts.",
+                        available, current),
+            "Later",
+            "Update",
+            [](FLAlertLayer*, bool update) {
+                if (update) update::installAvailable();
+            },
+            true,
+            false
+        );
     }
 
     void refreshMismatch() {

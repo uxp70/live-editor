@@ -3,6 +3,8 @@
 #include "Json.hpp"
 
 #include <algorithm>
+#include <cctype>
+#include <utility>
 #include <vector>
 
 namespace liveedit::update {
@@ -59,6 +61,31 @@ Package readPackage(Json const& files, char const* key) {
     return package;
 }
 
+std::string platformFromAssetName(std::string name) {
+    std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+
+    auto const geode = std::string_view(".geode");
+    if (name.size() < geode.size()
+        || name.compare(name.size() - geode.size(), geode.size(), geode) != 0) {
+        return {};
+    }
+    if (name.find("windows") != std::string::npos) return "windows";
+    if (name.find("android64") != std::string::npos) return "android64";
+    return {};
+}
+
+// GitHub reports an asset's hash as "sha256:<hex>".
+std::string digestHex(std::string digest) {
+    constexpr std::string_view prefix = "sha256:";
+    if (digest.size() > prefix.size()
+        && digest.compare(0, prefix.size(), prefix) == 0) {
+        return digest.substr(prefix.size());
+    }
+    return {};
+}
+
 }  // namespace
 
 Manifest parseManifest(std::string_view json) {
@@ -90,6 +117,58 @@ Manifest parseManifest(std::string_view json) {
 
     if (manifest.version.empty()) {
         manifest.error = "the relay's update file has no version";
+        return manifest;
+    }
+
+    manifest.ok = true;
+    return manifest;
+}
+
+Manifest parseRelease(std::string_view json) {
+    Manifest manifest;
+
+    auto parsed = Json::parse(json);
+    if (!parsed || !parsed->isObject()) {
+        manifest.error = "the GitHub release is not JSON";
+        return manifest;
+    }
+
+    manifest.version = readString(*parsed, "tag_name");
+    if (manifest.version.empty()) manifest.version = readString(*parsed, "name");
+    if (!manifest.version.empty()
+        && (manifest.version.front() == 'v' || manifest.version.front() == 'V')) {
+        manifest.version.erase(manifest.version.begin());
+    }
+
+    auto const* assets = parsed->find("assets");
+    if (!assets || !assets->isArray()) {
+        manifest.error = "the GitHub release lists no files";
+        return manifest;
+    }
+
+    for (auto const& asset : assets->items()) {
+        if (!asset.isObject()) continue;
+
+        auto name = readString(asset, "name");
+        auto platform = platformFromAssetName(name);
+        if (platform.empty()) continue;
+
+        Package package;
+        package.url = readString(asset, "browser_download_url");
+        if (package.url.empty()) package.url = readString(asset, "url");
+        if (auto const* size = asset.find("size"); size && size->isNumber()) {
+            package.size = size->asInt();
+        }
+        package.sha256 = digestHex(readString(asset, "digest"));
+        if (!package.valid()) continue;
+
+        auto& target = platform == "windows" ? manifest.windows : manifest.android64;
+        // First match wins, so a release with several builds never mixes them.
+        if (!target.valid()) target = std::move(package);
+    }
+
+    if (manifest.version.empty()) {
+        manifest.error = "the GitHub release has no version";
         return manifest;
     }
 

@@ -1,3 +1,13 @@
+# v1.4.5
+
+- **Updates come from the GitHub releases.** Opening the editor now asks
+  GitHub for the newest release instead of only checking the relay. When the
+  installed version is older, a **Update Live Editor?** prompt shows both
+  versions: **Update** downloads that release's `.geode`, verifies its size and
+  SHA-256, and installs it for the next launch; **Later** keeps the current
+  build. The relay's `updates.json` remains as a fallback for when GitHub cannot
+  be reached.
+
 # v1.4.4
 
 - **Colours now match.** The level's custom colours lived in the header

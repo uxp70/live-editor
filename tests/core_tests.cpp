@@ -677,6 +677,53 @@ static void testUpdateManifest() {
     CHECK(!parseManifest(R"({"latest": 3})").ok);
 }
 
+static void testGithubRelease() {
+    using namespace liveedit::update;
+
+    std::string source = R"({
+        "tag_name": "v1.5.0",
+        "assets": [
+            {"name": "Live-Editor-v1.5.0-host-files.zip",
+             "browser_download_url": "https://github.com/o/r/releases/download/v1.5.0/host.zip",
+             "size": 866570},
+            {"name": "buffy.live-editor-android64.geode",
+             "browser_download_url": "https://github.com/o/r/releases/download/v1.5.0/android.geode",
+             "size": 403937, "digest": "sha256:A49C"},
+            {"name": "buffy.live-editor-windows-x64.geode.sha256",
+             "browser_download_url": "https://github.com/o/r/releases/download/v1.5.0/win.sha256",
+             "size": 102},
+            {"name": "buffy.live-editor-windows-x64.geode",
+             "browser_download_url": "https://github.com/o/r/releases/download/v1.5.0/win.geode",
+             "size": 442382, "digest": "sha256:718E7EB4"}
+        ]
+    })";
+
+    auto release = parseRelease(source);
+    CHECK(release.ok);
+    CHECK_EQ(release.version, std::string("1.5.0"));
+    CHECK(release.windows.valid());
+    CHECK_EQ(release.windows.url,
+             std::string("https://github.com/o/r/releases/download/v1.5.0/win.geode"));
+    // The "sha256:" prefix belongs to GitHub's JSON, not to the hash we compare.
+    CHECK_EQ(release.windows.sha256, std::string("718E7EB4"));
+    CHECK_EQ(release.windows.size, 442382LL);
+    CHECK(release.android64.valid());
+    CHECK_EQ(release.android64.sha256, std::string("A49C"));
+    CHECK(packageFor(release, "macos").url.empty());
+
+    // A release without a checksum still parses; installing it is refused.
+    auto bare = parseRelease(R"({"tag_name":"1.6","assets":[{"name":"buffy.live-editor-windows-x64.geode","browser_download_url":"https://x/w.geode"}]})");
+    CHECK(bare.ok);
+    CHECK(bare.windows.valid());
+    CHECK(bare.windows.sha256.empty());
+
+    // Broken input is an error, never a crash.
+    CHECK(!parseRelease("not json").ok);
+    CHECK(!parseRelease("{}").ok);
+    CHECK(!parseRelease(R"({"tag_name":"1.2.3"})").ok);
+    CHECK(!parseRelease(R"({"assets":[]})").ok);
+}
+
 int main() {
     testJsonBasics();
     testJsonEscapes();
@@ -698,6 +745,7 @@ int main() {
     testPanelFit();
     testVersionCompare();
     testUpdateManifest();
+    testGithubRelease();
 
     if (g_failures == 0) {
         std::printf("OK: %d checks passed\n", g_checks);

@@ -8,9 +8,9 @@
 	},
 	"id": "buffy.live-editor",
 	"name": "Live Editor",
-	"version": "v1.4.4",
+	"version": "v1.4.5",
 	"developer": "Buffy",
-	"description": "Build levels together in real time. Named rooms, private password rooms, a double-click relay launcher - and it updates itself from the relay.",
+	"description": "Build levels together in real time. Named rooms, private password rooms, a double-click relay launcher - and it updates itself from the GitHub releases.",
 	"tags": [
 		"editor",
 		"online",
@@ -71,7 +71,7 @@
 		"auto-update": {
 			"type": "bool",
 			"name": "Install updates automatically",
-			"description": "The relay also serves the newest version of the mod. When one is available it is downloaded, checked against its SHA-256, and installed for the next time you start the game. Turn this off to keep exactly the version you installed.",
+			"description": "When a newer GitHub release exists, ask to update it: the .geode is downloaded, checked against its SHA-256, and installed for the next time you start the game. Turn this off to keep exactly the version you installed.",
 			"default": true
 		}
 	}
