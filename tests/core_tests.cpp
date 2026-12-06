@@ -273,6 +273,64 @@ static void testProtocolRoundTrip() {
     CHECK_EQ(ids[0], 1);
     CHECK_EQ(ids[1], 1000);
     CHECK(colorChannelIds("").empty());
+
+    // A palette may only be pruned down to the host's when the host's channels
+    // really loaded. Otherwise the level keeps its colours instead of leaving
+    // every object pointing at a channel that no longer exists (which the game
+    // draws in one default colour).
+    CHECK(!canPruneColors({}, {1, 1000}));
+    CHECK(!canPruneColors({}, {}));
+    CHECK(canPruneColors({1, 1000}, {1, 1000, 7}));
+    CHECK(canPruneColors({1}, {1}));
+    CHECK(!canPruneColors({1, 1000}, {1}));
+
+    // Moves that differ only by float dust are the same edit, so a snapped
+    // object neither re-sends nor re-applies a correction nobody can see.
+    Transform moved;
+    moved.id = 7;
+    moved.x = 120.5;
+    moved.y = -30.25;
+    moved.rotation = 45.0;
+    moved.scaleX = 1.0;
+    moved.scaleY = 1.0;
+    CHECK(sameTransform(moved, moved));
+
+    auto dust = moved;
+    dust.x += 0.0004;
+    dust.rotation -= 0.0004;
+    CHECK(sameTransform(moved, dust));
+
+    auto shifted = moved;
+    shifted.x += 0.5;
+    CHECK(!sameTransform(moved, shifted));
+
+    auto turned = moved;
+    turned.rotation += 5.0;
+    CHECK(!sameTransform(moved, turned));
+
+    auto flipped = moved;
+    flipped.flipX = true;
+    CHECK(!sameTransform(moved, flipped));
+
+    auto relaid = moved;
+    relaid.layer = 3;
+    CHECK(!sameTransform(moved, relaid));
+
+    // A move carries position, flip, rotation and scale, so those fields must
+    // not make a save string look like a property edit; a group or trigger
+    // setting must.
+    auto plain = std::string("1,1,2,15,3,15,6,45,32,2,33,2,57,3,;");
+    auto dragged = std::string("1,1,2,120.5,3,-30.25,6,90,32,2,33,2,57,3,;");
+    CHECK_EQ(nonTransformData(plain), std::string("1,1,57,3,;"));
+    CHECK_EQ(nonTransformData(plain), nonTransformData(dragged));
+
+    auto regrouped = std::string("1,1,2,15,3,15,6,45,32,2,33,2,57,9,;");
+    CHECK(nonTransformData(plain) != nonTransformData(regrouped));
+    CHECK(nonTransformData(plain) != std::string());
+
+    // Anything unreadable is compared whole rather than guessed at.
+    CHECK_EQ(nonTransformData("1,1,2"), std::string("1,1,2"));
+    CHECK_EQ(nonTransformData(""), std::string());
 }
 
 static void testProtocolCorruptInput() {

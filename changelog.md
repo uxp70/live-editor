@@ -1,3 +1,26 @@
+# v1.4.10
+
+- **The level no longer turns one flat colour.** Joining a room applied the
+  host's colour palette by first deleting every colour channel the host did not
+  list. When the host's palette arrived empty - or in a form this build could
+  not read - that deleted all of the level's colours, and objects that point at
+  a channel that no longer exists are drawn in the game's default colour, so the
+  whole level came out flat. Colours are now only pruned when the host's
+  channels are actually there; otherwise the level keeps its palette.
+- **Objects can no longer be given each other's session ids.** Reconnecting or
+  resyncing reset the per-client id counter, so a new object could be handed the
+  id of one the room already had. Moves, edits and deletes for the old object
+  then landed on the new one - the "random" movement and wrong-rotation
+  reports. The counter now only ever moves forward.
+- **Unique ids stay local to each editor.** The level's next-free-id counter was
+  part of the shared header, so taking the host's value made both editors hand
+  out the same unique ids. Trigger and group targets refer to those ids, so a
+  trigger could fire the wrong object. The counter is no longer shared.
+- **Settled objects stay settled.** Positions, angles and scales are compared
+  with a tolerance of a thousandth, so the dust left behind by snapping no
+  longer looks like a new edit and no longer bounces tiny corrections between
+  players.
+
 # v1.4.9
 
 - **A round update button in the editor.** Next to the LIVE chip there is now a

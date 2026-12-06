@@ -111,6 +111,19 @@ struct Transform {
     int layer = 0;
 };
 
+// Whether two transforms are the same edit. Geometry Dash works in floats and
+// leaves sub-unit dust behind snapping, so a difference smaller than a pixel,
+// a thousandth of a degree or a thousandth of a scale step is the same
+// transform, not a change worth sending or applying.
+bool sameTransform(Transform const& first, Transform const& second);
+
+// An object's save string without the fields a move message already carries
+// (position, flip, rotation, scale). Comparing these tells a property edit - a
+// group, a colour, a trigger setting - apart from the move itself, so an edit
+// made while an object was being dragged is still shared instead of being
+// mistaken for part of the move.
+std::string nonTransformData(std::string_view data);
+
 enum class EventType {
     Unknown,
     Hello,
@@ -167,6 +180,13 @@ Json makeSettings(LevelSettings const& settings);
 // The channel ids (``6_<id>_``) in a kS38 colour setup. Used to clear colours
 // the host does not have, so both palettes are identical, not just merged.
 std::vector<int> colorChannelIds(std::string_view colors);
+
+// Whether a palette may be pruned down to the host's: only when the host sent
+// channels and every one of them is present after loading them. A host that
+// sent no readable palette must not cost the level its colours - objects that
+// point at a deleted channel are drawn in the game's default colour, which
+// turns a whole level one flat colour.
+bool canPruneColors(std::vector<int> const& hostIds, std::vector<int> const& presentIds);
 
 // Unions two comma-separated id lists (the level's custom song and SFX lists)
 // and writes them back sorted and without repeats. Both players end up with the

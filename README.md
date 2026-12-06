@@ -351,6 +351,7 @@ download. [`scripts/make-updates.py`](scripts/make-updates.py) still regenerates
 | *No session with that code* | Codes are 5 characters, letters and numbers. The relay may have restarted, which ends all rooms. |
 | *That session is full* | The room already has 8 players. |
 | *That room is locked* / *Wrong password* | Ask the host for the room password. The prompt reopens with the relay's reason. |
+| **Everything is one flat colour after joining** | v1.4.9 and earlier could clear the level's colour palette when the host's arrived empty; objects that point at a missing colour are drawn in one default colour. Update to **v1.4.10**, then leave the level **without saving** and open it again - the file on disk keeps its colours until you save over it. |
 | **Your level differs from the host's** | The objects in your open level do not match the host's. **Replace mine** copies the host's objects and level header into that level and erases its objects. |
 | Nothing happens when pressing **Test** | Wait a second; the relay can take a moment on a slow connection. |
 | The **LIVE** chip is missing | Check that Geode loaded (the Geode button in the main menu) and that both the mod and Geode are the versions above. |
@@ -595,6 +596,10 @@ scripts/      pinned Android/Windows builds and the manifest generator
   editor's undo-recording path, and when someone else changes an object any
   undo or redo entry that still held it is dropped. Undo can therefore never
   move or restore their work.
+- Group, colour, trigger and every other object property travel inside the
+  object's own save string, and the level's **next unique id counter is not
+  shared**: unique ids stay local to each editor, so a trigger or group target
+  cannot end up firing the other player's object.
 - **A remote move cannot yank an object you are dragging.** A move that arrives
   while you are still moving an object, or within a second of your own move, is
   ignored; your edit is sent and both editors end on it.

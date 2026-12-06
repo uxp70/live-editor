@@ -1,6 +1,7 @@
 #include "Protocol.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <map>
 #include <set>
@@ -229,6 +230,14 @@ std::vector<int> colorChannelIds(std::string_view colors) {
     return ids;
 }
 
+bool canPruneColors(std::vector<int> const& hostIds, std::vector<int> const& presentIds) {
+    if (hostIds.empty()) return false;
+    for (int id : hostIds) {
+        if (std::find(presentIds.begin(), presentIds.end(), id) == presentIds.end()) return false;
+    }
+    return true;
+}
+
 std::string mergeIdLists(std::string_view first, std::string_view second) {
     std::set<long long> ids;
     auto take = [&ids](std::string_view list) {
@@ -256,6 +265,65 @@ std::string mergeIdLists(std::string_view first, std::string_view second) {
     for (auto id : ids) {
         if (!out.empty()) out.push_back(',');
         out += std::to_string(id);
+    }
+    return out;
+}
+
+bool sameTransform(Transform const& first, Transform const& second) {
+    constexpr double kTolerance = 0.001;
+    auto same = [](double a, double b) { return std::fabs(a - b) <= kTolerance; };
+
+    return same(first.x, second.x) && same(first.y, second.y)
+        && same(first.rotation, second.rotation)
+        && same(first.rotationX, second.rotationX)
+        && same(first.rotationY, second.rotationY)
+        && same(first.scaleX, second.scaleX)
+        && same(first.scaleY, second.scaleY)
+        && first.flipX == second.flipX
+        && first.flipY == second.flipY
+        && first.layer == second.layer;
+}
+
+std::string nonTransformData(std::string_view data) {
+    // Geometry Dash writes objects as `key,value,key,value,...;` with one
+    // string per object. Keys 2/3 are position, 4/5 flip, 6 rotation and 32/33
+    // scale - everything a move message covers.
+    auto isTransformKey = [](std::string_view key) {
+        return key == "2" || key == "3" || key == "4" || key == "5"
+            || key == "6" || key == "32" || key == "33";
+    };
+
+    std::string out;
+    size_t start = 0;
+    while (start < data.size()) {
+        size_t end = data.find(';', start);
+        if (end == std::string_view::npos) end = data.size();
+        auto object = data.substr(start, end - start);
+
+        std::vector<std::string_view> tokens;
+        size_t pos = 0;
+        while (pos <= object.size()) {
+            size_t comma = object.find(',', pos);
+            if (comma == std::string_view::npos) comma = object.size();
+            if (comma > pos) tokens.push_back(object.substr(pos, comma - pos));
+            if (comma == object.size()) break;
+            pos = comma + 1;
+        }
+
+        if (tokens.size() % 2 != 0) {
+            // A shape this does not understand is compared whole, which can
+            // only cost an extra replace, never a lost edit.
+            return std::string(data);
+        }
+        for (size_t i = 0; i + 1 < tokens.size(); i += 2) {
+            if (isTransformKey(tokens[i])) continue;
+            out.append(tokens[i]);
+            out.push_back(',');
+            out.append(tokens[i + 1]);
+            out.push_back(',');
+        }
+        out.push_back(';');
+        start = end + 1;
     }
     return out;
 }

@@ -869,7 +869,15 @@ void Session::adoptSnapshot(std::vector<proto::SnapshotEntry> const& objects,
         m_byId[id] = object;
     }
 
-    m_counter = 0;
+    // New objects must be given ids above every one this client already handed
+    // out, including the ones the host has just listed back to us. Starting the
+    // counter over would let a move or delete for an old object hit a new one.
+    for (auto const& [id, object] : m_byId) {
+        if (proto::clientIdOf(id) == m_clientId) {
+            m_counter = std::max(m_counter, proto::counterOf(id));
+        }
+    }
+
     m_state = State::Active;
     m_status = "live";
     m_needsResync = false;
@@ -919,7 +927,15 @@ void Session::acceptHostLevel() {
     }
     m_applying = previous;
 
-    m_counter = 0;
+    // New objects must be given ids above every one this client already handed
+    // out, including the ones the host has just listed back to us. Starting the
+    // counter over would let a move or delete for an old object hit a new one.
+    for (auto const& [id, object] : m_byId) {
+        if (proto::clientIdOf(id) == m_clientId) {
+            m_counter = std::max(m_counter, proto::counterOf(id));
+        }
+    }
+
     m_state = State::Active;
     m_status = "live";
     m_mismatchSummary.clear();
@@ -977,21 +993,35 @@ void Session::applyColors(std::string const& colors) {
     if (!settings || !settings->m_effectManager) return;
     auto* manager = settings->m_effectManager;
 
-    // A merge would keep colours only this player has, so the palettes would
-    // still differ. Clear every channel the host does not define first.
     auto hostIds = proto::colorChannelIds(colors);
+    if (!colors.empty()) manager->setupFromString(colors);
+
+    // What the palette holds now. Everything the host sent should be in it.
+    std::vector<int> present;
     if (auto* actions = manager->getAllColorActions()) {
-        std::vector<int> extra;
-        extra.reserve(actions->count());
+        present.reserve(actions->count());
         for (unsigned i = 0; i < actions->count(); ++i) {
             auto* action = static_cast<ColorAction*>(actions->objectAtIndex(i));
-            if (action && std::find(hostIds.begin(), hostIds.end(), action->m_colorID) == hostIds.end()) {
-                extra.push_back(action->m_colorID);
-            }
+            if (action) present.push_back(action->m_colorID);
+        }
+    }
+
+    // A merge would keep colours only this player has, so the palettes would
+    // still differ - but only prune when the host's palette actually loaded.
+    // Removing channels because the host sent none (or a string this build
+    // cannot read) leaves every object pointing at a channel that no longer
+    // exists, and the game draws those in its default colour: the whole level
+    // turns one flat colour.
+    if (!proto::canPruneColors(hostIds, present)) {
+        log::warn("Live Editor: kept this level's colours ({} channels from the room, {} here)",
+                  hostIds.size(), present.size());
+    } else {
+        std::vector<int> extra;
+        for (int id : present) {
+            if (std::find(hostIds.begin(), hostIds.end(), id) == hostIds.end()) extra.push_back(id);
         }
         for (int id : extra) manager->removeColorAction(id);
     }
-    if (!colors.empty()) manager->setupFromString(colors);
 
     // The editor refreshes object colour sprites on its next update only while
     // this is set; without it the palette changes but the level keeps the old
@@ -1055,7 +1085,10 @@ void Session::applySettings(proto::LevelSettings const& host) {
     settings->m_propertykA23 = host.settingA23;
     settings->m_propertykA24 = host.settingA24;
     settings->m_propertykA44 = host.settingA44;
-    settings->m_nextFreeID = host.nextFreeID;
+    // m_nextFreeID is deliberately not taken: it is the editor's own running
+    // unique-id counter, and overwriting it hands out ids another player is
+    // already using, which makes triggers and group targets hit the wrong
+    // object.
     applyColors(host.colors);
 
     // The level's own custom-song and SFX lists decide what the game downloads
@@ -1260,10 +1293,23 @@ void Session::scanObjects(bool deep) {
         if (tracked.dirty && (m_clock - tracked.dirtySince) >= m_settings.editThrottle) {
             tracked.dirty = false;
             tracked.layer = object->m_editorLayer;
-            tracked.data = object->getSaveString(m_level);
+            auto fresh = object->getSaveString(m_level);
             auto settled = transformOf(object, tracked.id);
             storeTransform(tracked, settled);
-            m_pendingMoves[tracked.id] = settled;
+
+            // A move carries the position, angle and scale only. If the object's
+            // own properties changed too (a group, a colour, a trigger setting),
+            // the move alone would leave the other players with the old values,
+            // so send the whole object instead. Position differences on their
+            // own are exactly what the move is for.
+            if (proto::nonTransformData(fresh) != proto::nonTransformData(tracked.data)) {
+                m_pendingMoves.erase(tracked.id);
+                m_pendingReplaces[tracked.id] = proto::SnapshotEntry{
+                    tracked.id, fresh, static_cast<int>(object->m_editorLayer)};
+            } else {
+                m_pendingMoves[tracked.id] = settled;
+            }
+            tracked.data = std::move(fresh);
         }
 
         if (deep && !tracked.dirty) {
@@ -1324,6 +1370,7 @@ void Session::forget(GameObject* object) {
     m_byId.erase(it->second.id);
     m_pendingMoves.erase(it->second.id);
     m_pendingReplaces.erase(it->second.id);
+    m_localMoveClock.erase(it->second.id);
     m_tracked.erase(it);
 }
 
@@ -1395,6 +1442,10 @@ void Session::applyMove(proto::Transform const& transform) {
         auto recent = m_localMoveClock.find(transform.id);
         if (recent != m_localMoveClock.end() && (m_clock - recent->second) < kLocalMoveGrace) return;
     }
+
+    // Already there: repeating it would only make the editor redraw the
+    // object (and its undeletable-undo bookkeeping) for nothing.
+    if (it != m_tracked.end() && transformMatches(it->second, transform)) return;
 
     // The other player changed this object, so any undo entry that still holds
     // it would put back a position they have already replaced.
@@ -1589,7 +1640,8 @@ proto::LevelSettings Session::localLevelSettings() const {
     out.settingA23 = settings->m_propertykA23;
     out.settingA24 = settings->m_propertykA24;
     out.settingA44 = settings->m_propertykA44;
-    out.nextFreeID = settings->m_nextFreeID;
+    // out.nextFreeID stays 0: unique ids are allocated per editor (see
+    // applySettings), so it is not part of what the room shares.
     if (settings->m_effectManager) {
         out.colors = settings->m_effectManager->getSaveString();
     }
@@ -1617,15 +1669,21 @@ std::vector<std::string> Session::collectLocal(std::vector<GameObject*>& order) 
 }
 
 bool Session::transformMatches(Tracked const& tracked, proto::Transform const& transform) {
-    return tracked.x == transform.x && tracked.y == transform.y
-        && tracked.rotation == transform.rotation
-        && tracked.rotationX == transform.rotationX
-        && tracked.rotationY == transform.rotationY
-        && tracked.scaleX == transform.scaleX
-        && tracked.scaleY == transform.scaleY
-        && tracked.flipX == transform.flipX
-        && tracked.flipY == transform.flipY
-        && tracked.layer == transform.layer;
+    // Compared with the shared tolerance: an object that snapped into place is
+    // settled, and must not look like it is still moving to the other players.
+    proto::Transform known;
+    known.id = tracked.id;
+    known.x = tracked.x;
+    known.y = tracked.y;
+    known.rotation = tracked.rotation;
+    known.rotationX = tracked.rotationX;
+    known.rotationY = tracked.rotationY;
+    known.scaleX = tracked.scaleX;
+    known.scaleY = tracked.scaleY;
+    known.flipX = tracked.flipX;
+    known.flipY = tracked.flipY;
+    known.layer = tracked.layer;
+    return proto::sameTransform(known, transform);
 }
 
 void Session::storeTransform(Tracked& tracked, proto::Transform const& transform) {
@@ -1708,10 +1766,18 @@ void Session::replayDeferred() {
 }
 
 void Session::resetTracked() {
+    // The counter is not reset with the maps: the level keeps objects that were
+    // handed ids from this client, and a new object reusing one of them would
+    // make every move, edit and delete for the old id hit the new object.
+    for (auto const& [id, object] : m_byId) {
+        if (proto::clientIdOf(id) == m_clientId) {
+            m_counter = std::max(m_counter, proto::counterOf(id));
+        }
+    }
+
     m_tracked.clear();
     m_byId.clear();
     m_seen.clear();
-    m_counter = 0;
     m_pendingAdds.clear();
     m_pendingRemoves.clear();
     m_pendingReplaces.clear();
