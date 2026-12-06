@@ -9,6 +9,8 @@
  *   GET  /                               -> the relay panel (browser UI)
  *   GET  /api/status                     -> panel data: addresses, version, rooms
  *   POST /api/stop                       -> stop the relay (this computer only)
+ *   POST /api/tunnel                     -> open a Cloudflare quick tunnel (this computer)
+ *   POST /api/tunnel/stop                -> close that tunnel again (this computer)
  *   GET  /api/rooms                      -> list the rooms people are in
  *   POST /api/rooms                      -> create a room (optional title + password)
  *   POST /api/rooms/:code/join           -> join a room (password for locked rooms)
@@ -485,11 +487,40 @@ const server = http.createServer((req, res) => {
             sendJson(res, 403, { ok: false, error: 'Only this computer can stop the relay.' });
             return;
         }
+        stopTunnel(); // the public address dies with the relay
         sendJson(res, 200, { ok: true });
         console.log('');
         console.log('  Relay stopped from the panel. Every room is closed.');
         console.log('');
         setTimeout(() => process.exit(0), 150).unref?.();
+        return;
+    }
+
+    // Opening the relay to the internet starts a local process, so it is a
+    // host-only action, exactly like stopping the relay.
+    if (req.method === 'POST' && path === '/api/tunnel') {
+        if (!isLoopback(req)) {
+            sendJson(res, 403, { ok: false, error: 'Only this computer can open the relay to the internet.' });
+            return;
+        }
+        const bound = server.address();
+        startTunnel(bound ? bound.port : PORT, (error, url) => {
+            if (error) {
+                sendJson(res, 503, { ok: false, error: error.message, tunnel: tunnelState() });
+                return;
+            }
+            sendJson(res, 200, { ok: true, url, tunnel: tunnelState() });
+        });
+        return;
+    }
+
+    if (req.method === 'POST' && path === '/api/tunnel/stop') {
+        if (!isLoopback(req)) {
+            sendJson(res, 403, { ok: false, error: 'Only this computer can close the tunnel.' });
+            return;
+        }
+        stopTunnel();
+        sendJson(res, 200, { ok: true, tunnel: tunnelState() });
         return;
     }
 
@@ -771,6 +802,142 @@ function lanAddresses() {
 }
 
 /* ------------------------------------------------------------------------- */
+/* Internet play: a Cloudflare quick tunnel, started from the panel           */
+/* ------------------------------------------------------------------------- */
+
+// Friends who are not on the host's Wi-Fi cannot reach a 192.168 address, so
+// the host needs a public https address in front of the relay. Instead of a
+// second terminal, the panel starts cloudflared itself: one button, one
+// address, and the panel hands that address out like any other. cloudflared is
+// free and needs no Cloudflare account for a quick tunnel.
+const TUNNEL_URL = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/i;
+const TUNNEL_START_TIMEOUT_MS = 30_000;
+
+const tunnel = { child: null, url: '', error: '', starting: false };
+
+function cloudflaredBin() {
+    if (process.env.CLOUDFLARED_BIN) return process.env.CLOUDFLARED_BIN;
+    const name = process.platform === 'win32' ? 'cloudflared.exe' : 'cloudflared';
+    for (const dir of String(process.env.PATH || '').split(nodePath.delimiter)) {
+        if (!dir) continue;
+        const candidate = nodePath.join(dir, name);
+        try {
+            fs.accessSync(candidate, fs.constants.X_OK);
+            return candidate;
+        } catch {
+            // Not here; keep looking.
+        }
+    }
+    return '';
+}
+
+function tunnelState() {
+    return {
+        available: Boolean(cloudflaredBin()),
+        running: Boolean(tunnel.url),
+        starting: tunnel.starting,
+        url: tunnel.url,
+        error: tunnel.error,
+    };
+}
+
+function killTunnelChild() {
+    const child = tunnel.child;
+    tunnel.child = null;
+    if (child) {
+        try {
+            child.kill();
+        } catch {
+            // Already gone.
+        }
+    }
+}
+
+function stopTunnel() {
+    killTunnelChild();
+    tunnel.url = '';
+    tunnel.error = '';
+    tunnel.starting = false;
+}
+
+function startTunnel(port, done) {
+    if (tunnel.url) {
+        done(null, tunnel.url);
+        return;
+    }
+    if (tunnel.starting) {
+        done(new Error('A tunnel is already starting.'));
+        return;
+    }
+    const bin = cloudflaredBin();
+    if (!bin) {
+        done(new Error('cloudflared is not installed on this computer yet.'));
+        return;
+    }
+
+    let child;
+    try {
+        child = spawn(bin, ['tunnel', '--no-autoupdate', '--url', `http://127.0.0.1:${port}`], {
+            stdio: ['ignore', 'pipe', 'pipe'],
+        });
+    } catch (error) {
+        done(error);
+        return;
+    }
+
+    tunnel.child = child;
+    tunnel.starting = true;
+    tunnel.error = '';
+    let finished = false;
+    let timer = null;
+
+    const finish = (error, url) => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        tunnel.starting = false;
+        if (error) {
+            killTunnelChild();
+            tunnel.url = '';
+            tunnel.error = error.message;
+            console.log(`  Internet address      could not start: ${error.message}`);
+            done(error);
+            return;
+        }
+        tunnel.url = url;
+        tunnel.error = '';
+        console.log('');
+        console.log(`  Internet address      ${url}`);
+        console.log('  Friends anywhere can use that address in Server setup.');
+        console.log('');
+        done(null, url);
+    };
+
+    timer = setTimeout(
+        () => finish(new Error('cloudflared did not report an address within 30 seconds.')),
+        TUNNEL_START_TIMEOUT_MS
+    );
+    timer.unref?.();
+
+    const onOutput = (chunk) => {
+        const found = TUNNEL_URL.exec(String(chunk));
+        if (found) finish(null, found[0]);
+    };
+    child.stdout.on('data', onOutput);
+    child.stderr.on('data', onOutput);
+    child.on('error', (error) => finish(error));
+    child.on('exit', () => {
+        if (!finished) {
+            finish(new Error('cloudflared stopped before it reported an address.'));
+            return;
+        }
+        // It was working and has now exited: its address is dead, so the panel
+        // must stop handing it out.
+        if (tunnel.child === child) stopTunnel();
+    });
+}
+
+/* ------------------------------------------------------------------------- */
 /* Panel                                                                      */
 /* ------------------------------------------------------------------------- */
 
@@ -827,6 +994,7 @@ function normalizeUrl(value) {
 function publicUrlFor(req) {
     const fixed = normalizeUrl(process.env.PUBLIC_URL);
     if (fixed) return fixed;
+    if (tunnel.url) return tunnel.url;
     const headers = (req && req.headers) || {};
     if (isPrivateHost(headers.host)) return '';
     const proto = String(headers['x-forwarded-proto'] || (req.socket && req.socket.encrypted ? 'https' : 'http'))
@@ -872,6 +1040,8 @@ function statusPayload(req) {
         uptimeSeconds: Math.round(process.uptime()),
         players: [...rooms.values()].reduce((sum, room) => sum + room.members.size, 0),
         roomsList: panelRooms(),
+        tunnel: tunnelState(),
+        publicFixed: Boolean(normalizeUrl(process.env.PUBLIC_URL)),
         canStop: isLoopback(req) && !isProxied(req) && isPrivateHost((req.headers || {}).host),
     };
 }
@@ -994,7 +1164,7 @@ function panelHtml() {
     gap: 16px; flex-wrap: wrap; color: var(--muted); font-size: 15px;
   }
   a { color: var(--blue); }
-  .hidden { display: none !important; }
+  .hidden, [hidden] { display: none !important; }
   .warn { color: #ffd479; }
   .ok { color: var(--green); }
   .cmd {
@@ -1027,15 +1197,26 @@ function panelHtml() {
 
   <section class="card" id="internet">
     <h2>Friends not on your Wi-Fi?</h2>
-    <p class="note" style="margin-top:0">A <code>192.168.x.x</code> address only reaches this home network. To build with people anywhere, put a free HTTPS tunnel in front of this relay. The relay and the mod do not change — only the address you share does.</p>
-    <ol class="steps">
-      <li><div><b>Install cloudflared once</b> — from <a href="https://developers.cloudflare.com/tunnel/downloads/" target="_blank" rel="noreferrer">Cloudflare's download page</a>. Windows: <code>winget install Cloudflare.cloudflared</code>. macOS: <code>brew install cloudflared</code>. No account or domain is needed.</div></li>
-      <li><div><b>Keep the relay running</b> and start the tunnel:
-        <div class="cmd"><code id="tunnel-cmd">cloudflared tunnel --url http://127.0.0.1:3004</code><button id="copy-cmd">Copy</button></div>
-      </div></li>
-      <li><div><b>Open the <code>https://…trycloudflare.com</code> address it prints</b> in this browser. This panel then puts that address at the top as the one everyone uses, ready to copy. It changes each time the tunnel restarts — for a permanent one, restart the relay with <code>PUBLIC_URL</code> set to your domain.</div></li>
-    </ol>
-    <p class="note">That link is public: anyone who has it can reach this relay, so share it only with the people you are building with.</p>
+    <p class="note" style="margin-top:0">A <code>192.168.x.x</code> address only reaches this home network. One button puts a free HTTPS tunnel in front of the relay, so friends anywhere join with the address above, exactly like on your Wi-Fi. The relay and the mod do not change.</p>
+
+    <div class="cmd" id="tunnel-live" hidden>
+      <code id="tunnel-url">—</code>
+      <button id="tunnel-off">Turn off</button>
+    </div>
+    <p class="note warn" id="tunnel-note" hidden></p>
+
+    <div class="addr-row" id="tunnel-actions" style="margin-top:16px" hidden>
+      <button class="primary" id="tunnel-on">Open to the internet</button>
+      <span class="note" style="margin:0">Starts cloudflared. No account needed.</span>
+    </div>
+
+    <div id="tunnel-manual">
+      <p class="note">The button appears once <b>cloudflared</b> is installed — <a href="https://developers.cloudflare.com/tunnel/downloads/" target="_blank" rel="noreferrer">download page</a>, Windows <code>winget install Cloudflare.cloudflared</code>, macOS <code>brew install cloudflared</code>. Or start it yourself:</p>
+      <div class="cmd"><code id="tunnel-cmd">cloudflared tunnel --url http://127.0.0.1:3004</code><button id="copy-cmd">Copy command</button></div>
+      <p class="note">Open the <code>https://…trycloudflare.com</code> address it prints in this browser and this page adopts it as the address to share. For a permanent one, restart the relay with <code>PUBLIC_URL</code> set to your domain.</p>
+    </div>
+
+    <p class="note">Anyone with that address can reach this relay, so share it only with the people you are building with.</p>
   </section>
 
   <section class="card">
@@ -1153,8 +1334,17 @@ function panelHtml() {
         ? 'Works from anywhere, on any network — send it as-is.'
         : 'Only works for friends on your Wi-Fi. For everyone else, follow the steps below.';
       el('addr-kind').className = isPublic ? 'note ok' : 'note warn';
+      var tunnel = status.tunnel || {};
       el('tunnel-cmd').textContent = 'cloudflared tunnel --url http://127.0.0.1:' + status.port;
-      el('internet').hidden = isPublic;
+      el('internet').hidden = Boolean(status.publicFixed) && !tunnel.running;
+      el('tunnel-live').hidden = !tunnel.running;
+      if (tunnel.running) el('tunnel-url').textContent = tunnel.url;
+      el('tunnel-actions').hidden = Boolean(tunnel.running) || !tunnel.available;
+      el('tunnel-manual').hidden = Boolean(tunnel.running) || Boolean(tunnel.available);
+      el('tunnel-on').disabled = Boolean(tunnel.starting);
+      el('tunnel-on').textContent = tunnel.starting ? 'Starting…' : 'Open to the internet';
+      el('tunnel-note').hidden = !tunnel.error;
+      el('tunnel-note').textContent = tunnel.error || '';
       el('version').textContent = status.version ? status.version : 'none found';
       el('port').textContent = status.port;
       el('uptime').textContent = uptime(status.uptimeSeconds || 0);
@@ -1173,6 +1363,33 @@ function panelHtml() {
   el('copy').onclick = function () { copy(currentAddress, el('copy')); };
 
   el('copy-cmd').onclick = function () { copy(el('tunnel-cmd').textContent, el('copy-cmd')); };
+
+  function tunnelCall(path, button, busy) {
+    var idle = button.textContent;
+    button.disabled = true;
+    button.textContent = busy;
+    fetch(path, { method: 'POST' }).then(function (response) {
+      return response.json();
+    }).then(function (result) {
+      button.disabled = false;
+      button.textContent = idle;
+      if (!result.ok) {
+        el('tunnel-note').hidden = false;
+        el('tunnel-note').className = 'note warn';
+        el('tunnel-note').textContent = result.error || 'The tunnel did not start.';
+      }
+      refresh();
+    }).catch(function (error) {
+      button.disabled = false;
+      button.textContent = idle;
+      el('tunnel-note').hidden = false;
+      el('tunnel-note').className = 'note warn';
+      el('tunnel-note').textContent = error.message;
+    });
+  }
+
+  el('tunnel-on').onclick = function () { tunnelCall('/api/tunnel', el('tunnel-on'), 'Starting…'); };
+  el('tunnel-off').onclick = function () { tunnelCall('/api/tunnel/stop', el('tunnel-off'), 'Turning off…'); };
 
   el('stop').onclick = function () {
     var button = el('stop');
@@ -1224,11 +1441,16 @@ server.listen(PORT, HOST, () => {
     } else {
         console.log('  On the same Wi-Fi     no network found - connect to Wi-Fi');
     }
-    console.log(`  From anywhere         ${fixedPublicUrl || 'run a tunnel, or set PUBLIC_URL'}`);
+    console.log(
+        `  From anywhere         ${tunnel.url || fixedPublicUrl || 'press "Open to the internet" in the panel'}`
+    );
     console.log(`  Relay panel           ${panelUrl}`);
     console.log(`  Mod updates           ${version ? 'v' + version.replace(/^v/i, '') + ' from this folder' : 'no updates.json here'}`);
     console.log(`  ${rule}`);
     console.log('  Leave this running while you play. Stop it from the panel.');
+    if (!cloudflaredBin()) {
+        console.log('  Internet play needs cloudflared: https://developers.cloudflare.com/tunnel/downloads/');
+    }
     console.log('');
 
     // When started as the relay itself (the launchers do that), open the panel

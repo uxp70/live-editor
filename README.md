@@ -97,7 +97,7 @@ when those files sit beside `live-editor-relay.js`.
    | **Address for your friends** | the one address to send people, in large text, with **Copy address** |
    | **Rooms right now** | live sessions with their codes and player counts, refreshed every 3 seconds |
    | **Relay details** | the mod version this relay serves, the port, uptime and players |
-   | **Friends not on your Wi-Fi?** | the steps to put an HTTPS tunnel in front of the relay, and the `https://` address to share once one is running |
+   | **Friends not on your Wi-Fi?** | **Open to the internet** — one button that starts a free HTTPS tunnel and turns the address above into the `https://` one friends on any network can use, plus **Turn off** |
    | **Stop the relay** | ends the relay and closes every room; shown only in the host's own browser |
 
 4. **Send that address to your friends** and leave the relay running. Rooms are
@@ -363,25 +363,29 @@ one, and nothing in the mod changes that. What changes is the address, by
 putting something public in front of the relay. The relay panel carries this as
 a card, with a copy button for the command.
 
-**Tunnel from the host PC — no account, works today**
+**Tunnel from the host PC — one button, no account**
 
 1. Install `cloudflared` once: `winget install Cloudflare.cloudflared` on
    Windows, `brew install cloudflared` on macOS, or the binary from
    [Cloudflare's downloads page](https://developers.cloudflare.com/tunnel/downloads/).
    No account or domain is needed.
-2. Leave the relay running and start the tunnel in any terminal, using your
-   port if it is not 3004:
+2. Open the relay panel and press **Open to the internet** on the *Friends not
+   on your Wi-Fi?* card. The relay starts cloudflared itself and, a second or
+   two later, shows the `https://something.trycloudflare.com` address at the top
+   of the page as the one to share. That address is what makes the session reach
+   players on other networks; nothing else changes.
+3. Everyone pastes that address into **Server setup**, exactly like the LAN one.
+   The mod accepts a full `https://` URL and keeps port 443.
+4. **Turn off** on the same card closes the tunnel again (stopping the relay
+   does too). Without cloudflared the card shows the download link and the
+   command to run instead:
 
    ```bash
    cloudflared tunnel --url http://127.0.0.1:3004
    ```
 
-3. It prints a random `https://something.trycloudflare.com` address. Open that
-   address in this browser: the panel sees that it arrived through the tunnel
-   and shows that `https://` address at the top as the one to share, ready to
-   copy. (The `192.168.x.x` address stays in the details for local play.)
-4. Everyone pastes that address into **Server setup**, exactly like the LAN one.
-   The mod accepts a full `https://` URL and keeps port 443.
+   Opening the address that command prints in this browser makes the panel adopt
+   it as the address to share.
 
 The address changes every time the tunnel restarts, so send the new one each
 session. The link is public — anyone who has it can reach the relay — so share

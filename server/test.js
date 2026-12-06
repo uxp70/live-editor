@@ -140,6 +140,35 @@ async function main() {
     checkEqual(fixed.json.shareAddress, 'https://relay.example.com', 'PUBLIC_URL sets the address to share');
     delete process.env.PUBLIC_URL;
 
+    // One-click internet play ----------------------------------------------
+    // cloudflared is not installed in CI, so stand in a script that prints the
+    // banner cloudflared prints and then keeps running.
+    const stubDir = fs.mkdtempSync(path.join(os.tmpdir(), 'live-editor-cloudflared-'));
+    const stub = path.join(stubDir, 'cloudflared');
+    fs.writeFileSync(
+        stub,
+        '#!/bin/sh\necho "INF Requesting new quick Tunnel on trycloudflare.com..." >&2\n' +
+            'sleep 0.2\necho "INF |  https://quiet-marble-otter.trycloudflare.com  |" >&2\nsleep 30\n'
+    );
+    fs.chmodSync(stub, 0o755);
+    process.env.CLOUDFLARED_BIN = stub;
+
+    checkEqual((await api('/api/status')).json.tunnel.available, true, 'cloudflared is detected');
+    checkEqual((await api('/api/tunnel', { method: 'POST', body: {} })).status, 200, 'opening the internet answers 200');
+    const opened = await api('/api/status');
+    checkEqual(
+        opened.json.shareAddress,
+        'https://quiet-marble-otter.trycloudflare.com',
+        'the tunnel address becomes the one to share'
+    );
+    checkEqual(opened.json.tunnel.running, true, 'the panel knows the tunnel is up');
+
+    const tunnelClosed = await api('/api/tunnel/stop', { method: 'POST', body: {} });
+    checkEqual(tunnelClosed.json.tunnel.running, false, 'the tunnel can be turned off');
+    checkEqual((await api('/api/status')).json.shareAddress, local.json.shareAddress, 'the LAN address returns after the tunnel');
+    delete process.env.CLOUDFLARED_BIN;
+    fs.rmSync(stubDir, { recursive: true, force: true });
+
     // Create a room ----------------------------------------------------------
     const host = await api('/api/rooms', { method: 'POST', body: { name: 'Host' } });
     checkEqual(host.status, 200, 'create room status');
