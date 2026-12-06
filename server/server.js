@@ -815,10 +815,31 @@ const TUNNEL_START_TIMEOUT_MS = 30_000;
 
 const tunnel = { child: null, url: '', error: '', starting: false };
 
+// Where cloudflared usually lands. A relay that was already running when
+// cloudflared was installed keeps its old PATH, so looking in the install
+// folders too means the panel picks the new copy up on its next refresh.
+function cloudflaredDirs() {
+    // Next to the relay first: that is where a hand-downloaded cloudflared.exe
+    // usually ends up, and it needs no PATH changes at all.
+    const dirs = [__dirname];
+    if (process.env.ProgramFiles) dirs.push(nodePath.join(process.env.ProgramFiles, 'cloudflared'));
+    if (process.env['ProgramFiles(x86)']) dirs.push(nodePath.join(process.env['ProgramFiles(x86)'], 'cloudflared'));
+    if (process.env.ProgramData) dirs.push(nodePath.join(process.env.ProgramData, 'chocolatey', 'bin'));
+    if (process.env.LOCALAPPDATA) {
+        dirs.push(nodePath.join(process.env.LOCALAPPDATA, 'Microsoft', 'WinGet', 'Links'));
+        dirs.push(nodePath.join(process.env.LOCALAPPDATA, 'Microsoft', 'WindowsApps'));
+        dirs.push(nodePath.join(process.env.LOCALAPPDATA, 'cloudflared'));
+    }
+    if (process.env.USERPROFILE) dirs.push(nodePath.join(process.env.USERPROFILE, 'scoop', 'shims'));
+    dirs.push('/usr/local/bin', '/opt/homebrew/bin', '/usr/bin', '/snap/bin');
+    return dirs;
+}
+
 function cloudflaredBin() {
     if (process.env.CLOUDFLARED_BIN) return process.env.CLOUDFLARED_BIN;
     const name = process.platform === 'win32' ? 'cloudflared.exe' : 'cloudflared';
-    for (const dir of String(process.env.PATH || '').split(nodePath.delimiter)) {
+    const dirs = String(process.env.PATH || '').split(nodePath.delimiter).concat(cloudflaredDirs());
+    for (const dir of dirs) {
         if (!dir) continue;
         const candidate = nodePath.join(dir, name);
         try {
@@ -1211,7 +1232,7 @@ function panelHtml() {
     </div>
 
     <div id="tunnel-manual">
-      <p class="note">The button appears once <b>cloudflared</b> is installed — <a href="https://developers.cloudflare.com/tunnel/downloads/" target="_blank" rel="noreferrer">download page</a>, Windows <code>winget install Cloudflare.cloudflared</code>, macOS <code>brew install cloudflared</code>. Or start it yourself:</p>
+      <p class="note">The button appears once <b>cloudflared</b> is installed and this page can find it — <a href="https://developers.cloudflare.com/tunnel/downloads/" target="_blank" rel="noreferrer">download page</a>, Windows <code>winget install Cloudflare.cloudflared</code>, macOS <code>brew install cloudflared</code>. If you just installed it, give it a few seconds (the panel re-checks every 3 s) or start the relay again. Or start it yourself in a terminal:</p>
       <div class="cmd"><code id="tunnel-cmd">cloudflared tunnel --url http://127.0.0.1:3004</code><button id="copy-cmd">Copy command</button></div>
       <p class="note">Open the <code>https://…trycloudflare.com</code> address it prints in this browser and this page adopts it as the address to share. For a permanent one, restart the relay with <code>PUBLIC_URL</code> set to your domain.</p>
     </div>

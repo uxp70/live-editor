@@ -51,6 +51,9 @@ FRIENDS NOT ON YOUR WI-FI?
   2. On the panel, press "Open to the internet". A few seconds later the big
      address at the top becomes https://....trycloudflare.com - copy that one.
      "Turn off" on the same card closes it again.
+  If the panel still shows no button, the relay cannot find cloudflared: put
+  cloudflared.exe in this folder next to live-editor-relay.js, or start the
+  relay again after installing it. The panel re-checks every 3 seconds.
   Everyone pastes the https address into Server setup. It is public, so share
   it only with the people you are playing with, and it changes each session.
   For a permanent address, start the relay with PUBLIC_URL set to your domain.
