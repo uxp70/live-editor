@@ -1,14 +1,36 @@
 #include "Json.hpp"
 
-#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <iomanip>
 #include <limits>
+#include <locale>
+#include <sstream>
 
 namespace liveedit {
 
 namespace {
+
+// Floating point conversions go through classic-locale streams rather than
+// std::from_chars / std::to_chars, which some build targets do not provide for
+// doubles (macOS before 13.3). The classic locale matters: the game can run
+// under one whose decimal separator is a comma, and that must not leak here.
+double parseDouble(std::string_view text, bool& ok) {
+    std::istringstream stream{std::string(text)};
+    stream.imbue(std::locale::classic());
+    double value = 0.0;
+    stream >> value;
+    ok = !stream.fail() && stream.eof();
+    return value;
+}
+
+std::string formatDouble(double value) {
+    std::ostringstream stream;
+    stream.imbue(std::locale::classic());
+    stream << std::setprecision(17) << value;
+    return stream.str();
+}
 
 void appendEscaped(std::string& out, std::string_view value) {
     out.push_back('"');
@@ -145,12 +167,11 @@ struct Parser {
 
         // Parse locale-independently: the game may run under a locale where
         // the decimal separator is a comma, which strtod would respect.
-        double value = 0.0;
-        auto [ptr, ec] = std::from_chars(text.data() + start, text.data() + pos, value);
-        if (ec != std::errc()) {
+        bool ok = false;
+        double value = parseDouble(text.substr(start, pos - start), ok);
+        if (!ok) {
             return fail("number out of range");
         }
-        (void)ptr;
         out = Json(value);
         return true;
     }
@@ -414,13 +435,9 @@ void Json::dumpTo(std::string& out, bool pretty, int depth) const {
             // Keep whole numbers integral so 64-bit ids survive the round trip
             // (they are kept below 2^53 by the session id allocator).
             if (m_number == std::floor(m_number) && std::fabs(m_number) < 1e15) {
-                char buf[32];
-                auto result = std::to_chars(buf, buf + sizeof(buf), static_cast<int64_t>(m_number));
-                out.append(buf, result.ptr);
+                out += std::to_string(static_cast<int64_t>(m_number));
             } else {
-                char buf[40];
-                auto result = std::to_chars(buf, buf + sizeof(buf), m_number);
-                out.append(buf, result.ptr);
+                out += formatDouble(m_number);
             }
             break;
         }
