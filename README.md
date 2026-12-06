@@ -345,7 +345,7 @@ download. [`scripts/make-updates.py`](scripts/make-updates.py) still regenerates
 | **Your level differs from the host's** | The objects in your open level do not match the host's. **Replace mine** copies the host's objects and level header into that level and erases its objects. |
 | Nothing happens when pressing **Test** | Wait a second; the relay can take a moment on a slow connection. |
 | The **LIVE** chip is missing | Check that Geode loaded (the Geode button in the main menu) and that both the mod and Geode are the versions above. |
-| Android says **not a valid Geode mod** | The file is probably still in **Download**, or Geode is older than 6.1.0. Copy the `.geode` into `/storage/emulated/0/Android/media/com.geode.launcher/game/geode/mods/` with a file manager, restart, and update Geode if needed. The Android file must be exactly **412,859 bytes**. |
+| Android says **not a valid Geode mod** | The file is probably still in **Download**, or Geode is older than 6.1.0. Copy the `.geode` into `/storage/emulated/0/Android/media/com.geode.launcher/game/geode/mods/` with a file manager, restart, and update Geode if needed. The current Android file must be exactly **428,281 bytes**. |
 | Friends see an empty room list | They are on a different relay. Everyone must use the same address. |
 | **The relay panel did not open** | Open `http://127.0.0.1:3004/` yourself. If that does not load, read `live-editor-relay.log` in the relay folder. |
 | **Nothing happens when I double-click Start Relay** | Node.js is missing: a download page opens instead (Windows also shows a dialog). Install the LTS version and try again. |
