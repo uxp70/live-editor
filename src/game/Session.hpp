@@ -103,8 +103,9 @@ public:
     void acceptHostLevel();
     void rejectHostLevel();
 
-    // Set when a join succeeds but the host's song, background or level
-    // settings differ. The UI shows it once and takes it.
+    // Set when a join succeeds but the host's background or level settings
+    // differ. The host's song is applied instead of warned about. The UI shows
+    // the warning once and takes it.
     std::string takeSettingsWarning();
 
     // Presence ---------------------------------------------------------------
@@ -155,6 +156,12 @@ private:
     void onSnapshotChunk(proto::Event const& event);
     void processPendingSnapshot();
     proto::LevelSettings localLevelSettings() const;
+    // Takes the host's song so both editors play and save the same one.
+    void applySong(int songId, int audioTrack);
+    // Host only: tells everyone when the level song changes mid-session.
+    void broadcastSong();
+    // Puts a remote object in the editor layer it was created in.
+    void applyLayer(GameObject* object, int layer);
     void adoptSnapshot(std::vector<proto::SnapshotEntry> const& objects,
                        std::vector<GameObject*> const& order,
                        std::vector<std::string> const& data,
@@ -250,6 +257,9 @@ private:
     std::string m_settingsWarning;
     proto::LevelSettings m_pendingHostSettings;
     bool m_pendingHostSettingsKnown = false;
+    int m_sentSongId = 0;
+    int m_sentAudioTrack = 0;
+    bool m_sentSongKnown = false;
     std::vector<proto::SnapshotEntry> m_pendingObjects;
     std::vector<proto::Event> m_deferred;
 

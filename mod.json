@@ -8,7 +8,7 @@
 	},
 	"id": "buffy.live-editor",
 	"name": "Live Editor",
-	"version": "v1.4.2",
+	"version": "v1.4.3",
 	"developer": "Buffy",
 	"description": "Build levels together in real time. Named rooms, private password rooms, a double-click relay launcher - and it updates itself from the relay.",
 	"tags": [

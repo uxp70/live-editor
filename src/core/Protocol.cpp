@@ -40,6 +40,7 @@ EventType eventTypeFromName(std::string_view name) {
     if (name == "member-join") return EventType::MemberJoin;
     if (name == "member-leave") return EventType::MemberLeave;
     if (name == "snapshot") return EventType::Snapshot;
+    if (name == "song") return EventType::Song;
     if (name == "add") return EventType::Add;
     if (name == "move") return EventType::Move;
     if (name == "replace") return EventType::Replace;
@@ -159,6 +160,13 @@ Json makeCursor(double x, double y) {
     Json json = baseMessage("cursor");
     json.set("x", x);
     json.set("y", y);
+    return json;
+}
+
+Json makeSong(int songId, int audioTrack) {
+    Json json = baseMessage("song");
+    json.set("song", songId);
+    json.set("track", audioTrack);
     return json;
 }
 
@@ -353,6 +361,14 @@ Event parseEvent(Json const& json) {
                     event.hasSettings = true;
                 }
             }
+            break;
+        }
+        case EventType::Song: {
+            auto const* song = json.find("song");
+            auto const* track = json.find("track");
+            if (song) event.songId = static_cast<int>(song->asInt());
+            if (track) event.audioTrack = static_cast<int>(track->asInt());
+            event.hasSong = song != nullptr || track != nullptr;
             break;
         }
         case EventType::Move: {

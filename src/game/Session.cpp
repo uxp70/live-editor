@@ -90,7 +90,7 @@ std::string describeSettingsDifference(proto::LevelSettings const& host, proto::
 
     if (labels.empty()) return {};
     return "Joined, but these differ from the host: " + joinLabels(labels)
-         + ". Only objects are synced - match them in Level Settings if you want the same look and music.";
+         + ". The host's song was applied; match the rest in Level Settings if you want the same look.";
 }
 
 // The relay explains refusals in an `error` field; use it when there is one so
@@ -496,6 +496,7 @@ void Session::maybeAdoptOnPromotion() {
     m_pendingHostSettingsKnown = false;
     m_deferred.clear();
     m_needsResync = false;
+    m_sentSongKnown = false;
     resetTracked();
     m_state = State::Active;
     m_status = "hosting";
@@ -729,6 +730,9 @@ void Session::handleEvent(proto::Event const& event) {
             if (event.host != 0) m_hostId = event.host;
             maybeAdoptOnPromotion();
             break;
+        case proto::EventType::Song:
+            if (event.hasSong) applySong(event.songId, event.audioTrack);
+            break;
         case proto::EventType::Snapshot:
             onSnapshotChunk(event);
             break;
@@ -862,19 +866,24 @@ void Session::processPendingSnapshot() {
     }
 
     m_settingsWarning.clear();
-    if (m_pendingHostSettingsKnown) {
-        auto localSettings = localLevelSettings();
-        if (!(localSettings == m_pendingHostSettings)) {
-            m_settingsWarning = describeSettingsDifference(m_pendingHostSettings, localSettings);
-            log::info("Live Editor: join settings differ from the host's");
-        }
-    }
 
     std::vector<GameObject*> order;
     auto local = collectLocal(order);
     auto result = proto::reconcile(local, m_pendingObjects);
 
     if (result.ok) {
+        // The song is part of the level everyone is building, so it is taken
+        // from the host instead of only warned about - but only once the
+        // levels match, so answering the mismatch prompt with Leave gets the
+        // player their untouched level back.
+        if (m_pendingHostSettingsKnown) {
+            applySong(m_pendingHostSettings.songId, m_pendingHostSettings.audioTrack);
+            auto localSettings = localLevelSettings();
+            if (!(localSettings == m_pendingHostSettings)) {
+                m_settingsWarning = describeSettingsDifference(m_pendingHostSettings, localSettings);
+                log::info("Live Editor: join settings differ from the host's");
+            }
+        }
         adoptSnapshot(m_pendingObjects, order, local, result);
         return;
     }
@@ -893,11 +902,22 @@ void Session::adoptSnapshot(std::vector<proto::SnapshotEntry> const& objects,
                             std::vector<GameObject*> const& order,
                             std::vector<std::string> const& data,
                             proto::ReconcileResult const& result) {
+    std::unordered_map<proto::ObjectId, int> layers;
+    layers.reserve(objects.size());
+    for (auto const& entry : objects) layers[entry.id] = entry.layer;
+
     resetTracked();
     for (auto const& [id, index] : result.pairs) {
         if (index >= order.size() || index >= data.size()) continue;
         GameObject* object = order[index];
         if (!object) continue;
+
+        // The level check matches objects by their save string, which does not
+        // carry which editor layer they live in. Take the host's layer so both
+        // editors draw the same object in front.
+        if (auto layer = layers.find(id); layer != layers.end()) {
+            applyLayer(object, layer->second);
+        }
 
         Tracked tracked;
         tracked.id = id;
@@ -929,6 +949,11 @@ void Session::acceptHostLevel() {
         return;
     }
 
+    // The host's level is about to become this one, so its song comes too.
+    if (m_pendingHostSettingsKnown) {
+        applySong(m_pendingHostSettings.songId, m_pendingHostSettings.audioTrack);
+    }
+
     // Take the captured level out first: recreating the objects runs editor
     // code that may deliver more events, and those must not append to it.
     auto objects = std::move(m_pendingObjects);
@@ -944,7 +969,10 @@ void Session::acceptHostLevel() {
 
     for (auto const& entry : objects) {
         GameObject* object = createObjectFromData(entry.data);
-        if (object) registerRemote(object, entry.id, entry.data);
+        if (object) {
+            applyLayer(object, entry.layer);
+            registerRemote(object, entry.id, entry.data);
+        }
     }
     m_applying = previous;
 
@@ -970,6 +998,42 @@ std::string Session::takeSettingsWarning() {
     std::string warning = std::move(m_settingsWarning);
     m_settingsWarning.clear();
     return warning;
+}
+
+void Session::applySong(int songId, int audioTrack) {
+    if (!m_level || !m_level->m_level) return;
+
+    auto* level = m_level->m_level;
+    if (level->m_songID == songId && level->m_audioTrack == audioTrack) return;
+
+    // Only the level header changes: the objects, and the song offset and
+    // fades the host set, stay as they are here until Level Settings is used.
+    level->m_songID = songId;
+    level->m_audioTrack = audioTrack;
+    log::info("Live Editor: level song is now {} (track {})", songId, audioTrack);
+}
+
+void Session::broadcastSong() {
+    if (!hasEditor() || !m_level->m_level) return;
+
+    auto* level = m_level->m_level;
+    const int songId = level->m_songID;
+    const int audioTrack = level->m_audioTrack;
+
+    // The first look at the editor only records what everyone already has from
+    // the join snapshot; it must not be sent back as a change.
+    if (!m_sentSongKnown) {
+        m_sentSongKnown = true;
+        m_sentSongId = songId;
+        m_sentAudioTrack = audioTrack;
+        return;
+    }
+    if (songId == m_sentSongId && audioTrack == m_sentAudioTrack) return;
+
+    m_sentSongId = songId;
+    m_sentAudioTrack = audioTrack;
+    enqueue(proto::makeSong(songId, audioTrack));
+    log::info("Live Editor: shared the host's song {} (track {})", songId, audioTrack);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1014,6 +1078,8 @@ void Session::tick(float dt) {
     if (!hasEditor()) return;
 
     if (m_state == State::Active) {
+        if (isHost()) broadcastSong();
+
         m_scanCooldown -= dt;
         if (m_scanCooldown <= 0.f) {
             m_scanCooldown = kScanInterval;
@@ -1221,6 +1287,7 @@ void Session::applyAdds(std::vector<proto::SnapshotEntry> const& objects) {
             log::warn("Live Editor: could not recreate remote object {}", entry.id);
             continue;
         }
+        applyLayer(object, entry.layer);
         registerRemote(object, entry.id, entry.data);
     }
     m_applying = previous;
@@ -1234,6 +1301,7 @@ void Session::applyMove(proto::Transform const& transform) {
     bool previous = m_applying;
     m_applying = true;
     setTransform(object, transform);
+    applyLayer(object, transform.layer);
 
     auto it = m_tracked.find(object);
     if (it != m_tracked.end()) {
@@ -1263,6 +1331,7 @@ void Session::applyReplace(proto::SnapshotEntry const& entry) {
 
     GameObject* object = createObjectFromData(entry.data);
     if (object) {
+        applyLayer(object, entry.layer);
         registerRemote(object, entry.id, entry.data);
     } else {
         log::warn("Live Editor: could not apply an edit to object {}", entry.id);
@@ -1441,6 +1510,17 @@ void notifyObjectMoved(LevelEditorLayer* level, GameObject* object) {
 #endif
 }
 } // namespace
+
+void Session::applyLayer(GameObject* object, int layer) {
+    if (!object || !m_level) return;
+    if (object->m_editorLayer == layer) return;
+
+    // The editor draws objects in their editor layer, so this is what decides
+    // which object is in front. Re-file it with the editor so the change shows
+    // immediately instead of on the next reload.
+    object->m_editorLayer = layer;
+    notifyObjectMoved(m_level, object);
+}
 
 void Session::setTransform(GameObject* object, proto::Transform const& transform) {
     if (!m_level) return;

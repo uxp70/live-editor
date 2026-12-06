@@ -223,10 +223,12 @@ The joiner's window closes by itself once the level has been shared. The line
 under **LIVE** then shows the code and how many players are inside.
 
 **Replace mine copies only the host's objects** into the level you opened. It
-does not copy the song, background, ground, font or level settings, and it is
-not a file download — those stay as they were in your level. If the objects
-match but those settings differ, a **Settings differ** warning appears after
-joining; match them by hand in **Level Settings**.
+does not copy the background, ground, font or level settings, and it is not a
+file download — those stay as they were in your level. The host's **song** is
+the exception: it is applied when you join (and whenever the host changes it),
+so everyone builds and playtests to the same music. If the objects match but
+the other settings differ, a **Settings differ** warning appears after joining;
+match them by hand in **Level Settings**.
 
 ### Private rooms and codes
 
@@ -247,11 +249,11 @@ objects only: if your editor does not hold exactly the same objects as the
 host's, one prompt offers **Leave** or **Replace mine**.
 
 **Replace mine copies only the host's objects** into the level you opened, not
-the song, background, ground, font or level settings, and not a file. It also
+the background, ground, font or level settings, and not a file. It also
 **erases the objects in your copy**, so only use it on a level you do not need.
 If the objects match but the settings differ, the game shows a **Settings
-differ** warning after joining; only objects are synced, so match the settings
-manually.
+differ** warning after joining; the host's song is applied for you, the rest
+must be matched manually.
 
 ---
 
@@ -329,8 +331,8 @@ serves when it starts.
 | *No session with that code* | Codes are 5 characters, letters and numbers. The relay may have restarted, which ends all rooms. |
 | *That session is full* | The room already has 8 players. |
 | *That room is locked* / *Wrong password* | Ask the host for the room password. The prompt reopens with the relay's reason. |
-| **Your level differs from the host's** | The objects in your open level do not match the host's. **Replace mine** copies only the host's objects into that level and erases its objects; song, background and settings stay yours. |
-| **Settings differ** | The objects match, but your song, background or level settings do not. They are not synced; match them in **Level Settings**. |
+| **Your level differs from the host's** | The objects in your open level do not match the host's. **Replace mine** copies only the host's objects into that level and erases its objects; background and the rest of the level settings stay yours, while the host's song is applied. |
+| **Settings differ** | The objects match, but your background or level settings do not. They are not synced; the host's song is applied automatically, match the rest in **Level Settings**. |
 | Nothing happens when pressing **Test** | Wait a second; the relay can take a moment on a slow connection. |
 | The **LIVE** chip is missing | Check that Geode loaded (the Geode button in the main menu) and that both the mod and Geode are the versions above. |
 | Android says **not a valid Geode mod** | The file is probably still in **Download**, or Geode is older than 6.1.0. Copy the `.geode` into `/storage/emulated/0/Android/media/com.geode.launcher/game/geode/mods/` with a file manager, restart, and update Geode if needed. The Android file must be exactly **447,706 bytes**. |
@@ -422,8 +424,10 @@ session started come from the host's snapshot; new objects get
 without colliding.
 
 The join snapshot also carries the host's song, background and level-header
-settings only so the joiner can warn when they differ. Those values are never
-applied: the level you open keeps its own settings.
+settings. The song is applied to the joiner (and every later song change is
+sent to everyone), because a level should sound the same for all of its
+builders. The other values are only used to warn when they differ: the level
+you open keeps its own background and settings.
 
 The local editor is diffed a few times a second:
 
@@ -544,11 +548,14 @@ scripts/      pinned Android/Windows builds and the manifest generator
   difference in the sync code, and a Windows playtest is still owed.
 - Deep sync rescans every object's save string every 2.5 s; on very large levels
   turn it off in settings.
-- Editor *layers* are not synced explicitly. Objects are recreated from the
-  game's own save string, which carries the layer data it normally stores, but
-  this has not been verified in-game.
-- Song, background, ground, font and level settings are not synced. A join
-  warns when they differ, but matching them is manual.
+- **Editor layers and stacking are synced.** Every object message carries the
+  editor layer it was made in, and remote objects are put in that layer, so the
+  same object is in front for everyone. This is what makes two screenshots of
+  one level match.
+- **The song is synced.** The host's song is applied when you join and whenever
+  the host changes it, including a different track. Background, ground, font
+  and the other level settings are not synced; a join warns when they differ,
+  and matching them is manual.
 - Live *drag preview* is not drawn on other players' screens: they see the
   object snap to its new place once the edit settles.
 - Only one session at a time, and the relay has no persistence — restarting it

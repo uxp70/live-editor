@@ -172,6 +172,12 @@ static void testProtocolRoundTrip() {
     auto hello = parseEvent(makeHello());
     CHECK(hello.type == EventType::Hello);
 
+    auto songEvent = parseEvent(makeSong(98765, 3));
+    CHECK(songEvent.type == EventType::Song);
+    CHECK(songEvent.hasSong);
+    CHECK_EQ(songEvent.songId, 98765);
+    CHECK_EQ(songEvent.audioTrack, 3);
+
     LevelSettings settings;
     settings.songId = 123456;
     settings.audioTrack = 2;

@@ -26,8 +26,8 @@ struct SnapshotEntry {
 };
 
 // The level-header values that are not objects. They travel with the join
-// snapshot only so the joiner can warn when its copy will look or sound
-// different; they are never applied by "Replace mine".
+// snapshot so the joiner can take the host's song (and warn about the rest);
+// no other value is applied by "Replace mine".
 struct LevelSettings {
     int songId = 0;
     int audioTrack = 0;
@@ -94,6 +94,8 @@ enum class EventType {
     MemberJoin,
     MemberLeave,
     Snapshot,
+    // The host picked a different level song; every member applies it.
+    Song,
     Add,
     Move,
     Replace,
@@ -122,6 +124,10 @@ struct Event {
     // Present on join snapshots from v1.4.2 onward.
     LevelSettings settings;
     bool hasSettings = false;
+    // song: the host's current level song, which every member applies.
+    int songId = 0;
+    int audioTrack = 0;
+    bool hasSong = false;
     // host-change: the new host's client id
     int host = 0;
 };
@@ -130,6 +136,7 @@ struct Event {
 
 Json makeHello();
 Json makeCursor(double x, double y);
+Json makeSong(int songId, int audioTrack);
 Json makeAdd(std::vector<SnapshotEntry> const& objects);
 Json makeMove(Transform const& transform);
 Json makeReplace(SnapshotEntry const& object);

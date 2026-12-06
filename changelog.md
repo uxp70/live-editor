@@ -1,3 +1,15 @@
+# v1.4.3
+
+- **The host's song now reaches everyone.** The level song is applied when you
+  join, and every song change the host makes after that is sent to the whole
+  room, so both editors play, playtest and save the same music. Background,
+  ground and the other level settings still stay yours; the join warning now
+  says so.
+- **Objects stack the same for everyone.** The editor layer an object was made
+  in was being sent but never applied, so the same object could sit in front on
+  one player's screen and behind on another's. Remote objects are now put in
+  their host layer on join, when created, when moved and when edited.
+
 # v1.4.2
 
 - **Join from any level.** The README and the "Different levels" prompt now say
