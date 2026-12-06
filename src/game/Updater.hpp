@@ -28,6 +28,10 @@ bool busy();
 // panel's footer: "up to date", "checking...", "v1.4.5 is available".
 std::string const& status();
 
+// The version a check found and is offering to install, or empty. The editor's
+// update button shows its badge from this.
+std::string const& availableVersion();
+
 // The version waiting to be installed, once per session. Empty when there is
 // nothing to ask about, the player already answered, or an install is running.
 // Call from the game's main thread: the caller shows the prompt.

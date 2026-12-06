@@ -19,6 +19,7 @@ constexpr float kDeepInterval = 2.5f;     // full save-string rescan (property e
 constexpr float kChangeInterval = 0.05f;  // outbound edit batching
 constexpr float kCursorInterval = 0.12f;  // cursor broadcast rate
 constexpr float kCursorExpiry = 6.f;      // forget a peer's cursor after this long
+constexpr float kLocalMoveGrace = 1.f;   // ignore older remote moves for this long
 constexpr size_t kSnapshotChunk = 200;    // objects per snapshot message
 constexpr size_t kMaxOutbox = 512;
 
@@ -903,6 +904,10 @@ void Session::acceptHostLevel() {
     m_applying = true;
     if (m_ui) m_ui->deselectAll();
     m_level->removeAllObjects();
+    // Every object that history pointed at is gone now; keeping the entries
+    // would let undo resurrect or move objects of the level we just replaced.
+    if (m_level->m_undoObjects) m_level->m_undoObjects->removeAllObjects();
+    if (m_level->m_redoObjects) m_level->m_redoObjects->removeAllObjects();
     resetTracked();
 
     for (auto const& entry : objects) {
@@ -1380,18 +1385,53 @@ void Session::applyMove(proto::Transform const& transform) {
     GameObject* object = objectFor(transform.id);
     if (!object) return;
 
+    auto it = m_tracked.find(object);
+    if (it != m_tracked.end()) {
+        // The local player is still moving this object, or just moved it. An
+        // older move arriving now would snap it out from under them, which is
+        // what looked like the level moving objects by itself; their own edit
+        // is sent and wins instead.
+        if (it->second.dirty) return;
+        auto recent = m_localMoveClock.find(transform.id);
+        if (recent != m_localMoveClock.end() && (m_clock - recent->second) < kLocalMoveGrace) return;
+    }
+
+    // The other player changed this object, so any undo entry that still holds
+    // it would put back a position they have already replaced.
+    forgetUndo(object);
+
     bool previous = m_applying;
     m_applying = true;
     setTransform(object, transform);
     applyLayer(object, transform.layer);
 
-    auto it = m_tracked.find(object);
     if (it != m_tracked.end()) {
         storeTransform(it->second, transformOf(object, it->second.id));
         it->second.dirty = false;
         it->second.data = object->getSaveString(m_level);
     }
     m_applying = previous;
+}
+
+void Session::forgetUndo(GameObject* object) {
+    if (!m_level || !object) return;
+
+    auto purge = [object](cocos2d::CCArray* entries) {
+        if (!entries) return;
+        for (int i = static_cast<int>(entries->count()) - 1; i >= 0; --i) {
+            auto* entry = static_cast<UndoObject*>(entries->objectAtIndex(static_cast<unsigned>(i)));
+            if (!entry || !entry->m_objects) continue;
+            for (unsigned j = 0; j < entry->m_objects->count(); ++j) {
+                if (entry->m_objects->objectAtIndex(j) == object) {
+                    entries->removeObjectAtIndex(static_cast<unsigned>(i));
+                    break;
+                }
+            }
+        }
+    };
+
+    purge(m_level->m_undoObjects);
+    purge(m_level->m_redoObjects);
 }
 
 void Session::applyReplace(proto::SnapshotEntry const& entry) {
@@ -1403,6 +1443,7 @@ void Session::applyReplace(proto::SnapshotEntry const& entry) {
     GameObject* existing = objectFor(entry.id);
     if (existing) {
         deselect(existing);
+        forgetUndo(existing);
         forget(existing);
         if (m_ui) {
             m_ui->deleteObject(existing, true);
@@ -1430,6 +1471,7 @@ void Session::applyRemoves(std::vector<proto::ObjectId> const& ids) {
         GameObject* object = objectFor(id);
         if (!object) continue;
         deselect(object);
+        forgetUndo(object);
         forget(object);
         if (m_ui) {
             m_ui->deleteObject(object, true);
@@ -1459,6 +1501,9 @@ void Session::flushChanges() {
     }
 
     for (auto const& [id, transform] : m_pendingMoves) {
+        // Remember when this move left, so an older one from the other player
+        // does not undo it a moment later.
+        m_localMoveClock[id] = m_clock;
         enqueue(proto::makeMove(transform));
     }
     m_pendingMoves.clear();
@@ -1597,16 +1642,13 @@ void Session::storeTransform(Tracked& tracked, proto::Transform const& transform
 }
 
 namespace {
-// Applies a remote move to the editor's own bookkeeping. LevelEditorLayer::objectMoved
-// is exported by Geometry Dash on Android and macOS, but the Windows build of 2.2091
-// has no binding for it, so there we refresh the object's section through the
-// virtual that every platform exports.
+// Applies a remote move to the editor's own bookkeeping. The editor's own
+// objectMoved() also records the move in its undo history, which would let the
+// undo button reverse another player's edit; updateObjectSection() refreshes
+// the section without touching undo and is exported on every platform (the
+// Windows build of 2.2091 has no objectMoved binding at all).
 void notifyObjectMoved(LevelEditorLayer* level, GameObject* object) {
-#ifdef GEODE_IS_WINDOWS
     level->updateObjectSection(object);
-#else
-    level->objectMoved(object);
-#endif
 }
 } // namespace
 
@@ -1674,6 +1716,7 @@ void Session::resetTracked() {
     m_pendingRemoves.clear();
     m_pendingReplaces.clear();
     m_pendingMoves.clear();
+    m_localMoveClock.clear();
     m_scanCooldown = 0.f;
     m_deepCooldown = kDeepInterval;
 }

@@ -282,15 +282,20 @@ Other editor behaviour:
 ## Updates: automatic
 
 **Yes — the mod updates itself from the GitHub releases.** There is no version
-number to compare by hand; **Check for updates** in Server setup asks on demand
-whenever you want to be sure.
+number to compare by hand. A round button next to the **LIVE** chip in the
+editor checks on its own, shows a badge when a newer build is waiting, and shows
+the answer when you tap it; **Check for updates** in Server setup does the same
+from the panel.
 
 How it works:
 
 1. When you open the editor, the mod asks GitHub for the newest release
-   (`/repos/uxp70/live-editor/releases/latest`). A successful **Test** in
-   Server setup also starts a check, and **Check for updates** starts one
-   whenever you press it — with automatic updates off too.
+   (`/repos/uxp70/live-editor/releases/latest`), and repeats the check every
+   15 minutes while the editor stays open, so a check that failed on a bad
+   moment is retried by itself. A successful **Test** in Server setup also
+   starts a check, and the round **update button** next to **LIVE** — or
+   **Check for updates** in Server setup — starts one whenever you press it,
+   with automatic updates off too.
 2. If that release is newer than the installed mod, an **Update Live Editor?**
    prompt shows both versions. **Update** downloads the release's `.geode` for
    your platform from the release itself; **Later** keeps the current build and
@@ -306,7 +311,11 @@ How it works:
 Controls and details:
 
 - **Install updates automatically** in the mod's settings (on by default) turns
-  the check and the prompt off. The installed version is then kept.
+  the automatic check and the prompt off. The installed version is then kept;
+  the round editor button and **Check for updates** still work on demand and
+  report their answer as a notification.
+- The round editor button shows the installed version and the last result, with
+  **Check now**, or offers the download when a build is waiting.
 - **GitHub's API being rate limited does not break the check.** GitHub allows
   only a limited number of unauthenticated API calls per IP and answers
   HTTP 403/429 after that. The mod then reads GitHub's release feed, which has
@@ -581,6 +590,14 @@ scripts/      pinned Android/Windows builds and the manifest generator
   so instead of silently playing the old track.
   Colour channels only the room does not have are cleared, so the palettes
   match exactly instead of merging, and the level redraws its colours at once.
+- **Undo only reverses your own edits.** Another player's adds, edits and
+  deletes never enter your undo history, remote moves no longer go through the
+  editor's undo-recording path, and when someone else changes an object any
+  undo or redo entry that still held it is dropped. Undo can therefore never
+  move or restore their work.
+- **A remote move cannot yank an object you are dragging.** A move that arrives
+  while you are still moving an object, or within a second of your own move, is
+  ignored; your edit is sent and both editors end on it.
 - Level name and description, locked editor layers, saved camera positions and
   the editor view toggles (hitboxes, preview modes, grid, ignore damage) stay
   local to each player: they change neither the saved level content nor how it

@@ -181,6 +181,9 @@ private:
     void deselect(GameObject* object);
     GameObject* createObjectFromData(std::string const& data);
     void applyAdds(std::vector<proto::SnapshotEntry> const& objects);
+    // Drops undo and redo entries that hold this object, so the undo button can
+    // never reverse something another player changed.
+    void forgetUndo(GameObject* object);
     void applyMove(proto::Transform const& transform);
     void applyReplace(proto::SnapshotEntry const& entry);
     void applyRemoves(std::vector<proto::ObjectId> const& ids);
@@ -246,6 +249,10 @@ private:
 
     std::unordered_map<GameObject*, Tracked> m_tracked;
     std::unordered_map<proto::ObjectId, GameObject*> m_byId;
+    // When this player last sent a move for an id. An older move from someone
+    // else is ignored for a moment, so the two edits cannot tug the object
+    // back and forth, which is what looked like objects moving on their own.
+    std::unordered_map<proto::ObjectId, float> m_localMoveClock;
     std::unordered_set<GameObject*> m_seen;
     uint32_t m_counter = 0;
     float m_scanCooldown = 0.f;

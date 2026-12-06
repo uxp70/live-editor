@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <functional>
 #include <span>
 
 using namespace geode::prelude;
@@ -90,24 +91,35 @@ void fail(std::string message) {
     log::warn("Live Editor update: {}", state().status);
 }
 
+// A check the player started from a button has no panel to report into, so its
+// answer is shown as a notification. The automatic check stays quiet and keeps
+// its result on the setup panel's footer and the editor button's badge.
+void announceQuiet(std::string const& text, NotificationIcon icon) {
+    auto& s = state();
+    if (!s.quiet) return;
+    s.quiet = false;
+    Notification::create(fmt::format("Live Editor: {}", text), icon)->show();
+}
+
 // A newer release was found. Only offer it when this platform has a package
 // with a checksum: asking and then failing would be worse than saying so.
 void offer(std::string base, Manifest const& manifest) {
     auto& s = state();
-    // Consumed here so every way out of this function ends the quiet check.
+    // Read here, then announced on the way out of every branch.
     bool quiet = s.quiet;
-    s.quiet = false;
     s.busy = false;
 
     auto package = packageFor(manifest, platformKey());
     if (!package.valid()) {
         s.status = fmt::format("v{} is available - install it by hand", manifest.version);
         log::info("Live Editor update: {}", s.status);
+        announceQuiet(s.status, NotificationIcon::Info);
         return;
     }
     if (package.sha256.empty()) {
         s.status = fmt::format("v{} is available but has no checksum", manifest.version);
         log::warn("Live Editor update: {}", s.status);
+        announceQuiet(s.status, NotificationIcon::Warning);
         return;
     }
 
@@ -117,10 +129,32 @@ void offer(std::string base, Manifest const& manifest) {
     s.pending = manifest;
     s.status = fmt::format("v{} is available", manifest.version);
     log::info("Live Editor update: {}", s.status);
+    announceQuiet(s.status, NotificationIcon::Info);
 }
 
 void checkRelay(std::string base);
 void checkFeed(std::string const& relayBase);
+
+// Some release assets have no digest in GitHub's API answer (older uploads, or
+// a proxy that drops the field). Every package still publishes its hash in the
+// `.sha256` file beside it, so read that rather than dropping the update
+// without a word.
+void fetchChecksum(Manifest manifest, std::string sidecar, std::function<void(Manifest)> done) {
+    async::spawn(web::WebRequest().timeout(asp::Duration::fromSecs(15.0)).get(sidecar),
+                 [manifest = std::move(manifest), sidecar, done = std::move(done)](
+                     web::WebResponse response) mutable {
+        auto hash = response.ok() ? parseChecksum(response.string().unwrapOr(std::string()))
+                                  : std::string();
+        if (hash.empty()) {
+            log::warn("Live Editor update: no checksum at {}", sidecar);
+        } else {
+            auto platform = platformKey();
+            if (platform == "windows") manifest.windows.sha256 = hash;
+            else if (platform == "android64") manifest.android64.sha256 = hash;
+        }
+        done(std::move(manifest));
+    });
+}
 
 // Every route failed: report it and leave the check retryable next session.
 void giveUp(std::string message) {
@@ -129,6 +163,7 @@ void giveUp(std::string message) {
     s.checked = false;
     s.status = std::move(message);
     log::warn("Live Editor update: {}", s.status);
+    announceQuiet(s.status, NotificationIcon::Warning);
 }
 
 // The GitHub API refused this call for a reason that may not affect the other
@@ -183,6 +218,18 @@ void checkGithub(std::string const& relayBase) {
         if (!isNewer(currentVersion(), manifest.version)) {
             s.busy = false;
             s.status = "up to date";
+            s.availableVersion.clear();
+            s.pending = {};
+            announceQuiet(s.status, NotificationIcon::Success);
+            return;
+        }
+
+        auto const& package = packageFor(manifest, platformKey());
+        if (package.valid() && package.sha256.empty() && !package.url.empty()) {
+            s.status = fmt::format("v{} is available - reading its checksum...", manifest.version);
+            log::info("Live Editor update: {}", s.status);
+            auto sidecar = package.url + ".sha256";
+            fetchChecksum(manifest, sidecar, [](Manifest filled) { offer(std::string(), filled); });
             return;
         }
 
@@ -216,6 +263,9 @@ void checkRelay(std::string base) {
         if (!isNewer(currentVersion(), manifest.version)) {
             s.busy = false;
             s.status = "up to date";
+            s.availableVersion.clear();
+            s.pending = {};
+            announceQuiet(s.status, NotificationIcon::Success);
             return;
         }
 
@@ -251,10 +301,13 @@ void checkFeed(std::string const& relayBase) {
         if (!isNewer(currentVersion(), manifest.version)) {
             s.busy = false;
             s.status = "up to date";
+            s.availableVersion.clear();
+            s.pending = {};
+            announceQuiet(s.status, NotificationIcon::Success);
             return;
         }
 
-        auto package = packageFor(manifest, platformKey());
+        auto const& package = packageFor(manifest, platformKey());
         if (!package.valid()) {
             // This platform ships no package: the offer says to install by hand.
             offer(std::string(), manifest);
@@ -264,30 +317,7 @@ void checkFeed(std::string const& relayBase) {
         auto sidecar = package.url + ".sha256";
         s.status = fmt::format("v{} is available - reading its checksum...", manifest.version);
         log::info("Live Editor update: {} ({})", s.status, sidecar);
-
-        async::spawn(web::WebRequest().timeout(asp::Duration::fromSecs(15.0)).get(sidecar),
-                     [manifest = manifest, sidecar](web::WebResponse file) {
-            auto& s = state();
-
-            auto hash = file.ok() ? parseChecksum(file.string().unwrapOr(std::string()))
-                                  : std::string();
-            if (hash.empty()) {
-                // A newer build exists but nothing vouches for its bytes, so it
-                // is not offered for automatic install.
-                s.busy = false;
-                s.status = fmt::format("v{} is available - install it from the release page",
-                                       manifest.version);
-                log::warn("Live Editor update: {} (no checksum at {})", s.status, sidecar);
-                return;
-            }
-
-            auto filled = manifest;
-            auto platform = platformKey();
-            if (platform == "windows") filled.windows.sha256 = std::move(hash);
-            else if (platform == "android64") filled.android64.sha256 = std::move(hash);
-
-            offer(std::string(), filled);
-        });
+        fetchChecksum(manifest, sidecar, [](Manifest filled) { offer(std::string(), filled); });
     });
 }
 
@@ -477,6 +507,10 @@ bool busy() {
 
 std::string const& status() {
     return state().status;
+}
+
+std::string const& availableVersion() {
+    return state().availableVersion;
 }
 
 }  // namespace liveedit::update

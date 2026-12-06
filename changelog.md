@@ -1,3 +1,27 @@
+# v1.4.9
+
+- **A round update button in the editor.** Next to the LIVE chip there is now a
+  green circle button with a gold arrow, in the same style as the editor's own
+  round buttons. It checks for updates on its own (when the editor opens, and
+  again every 15 minutes for as long as it stays open) and when you tap it, and
+  a badge lights up when a newer build is waiting. Tapping it shows your version
+  and the last check's answer, with **Check now**, or offers the download when
+  there is something to install.
+- **Auto-update no longer gives up silently.** A release whose GitHub entry
+  carries no digest now gets its SHA-256 from the `.sha256` file published next
+  to the package instead of being dropped, a manual check answers with a
+  notification, and a failed check is retried automatically while you build.
+- **Undo only touches your own edits.** Remote adds, edits and deletes have
+  never been recorded in the undo history, but they left the history pointing at
+  objects that had changed underneath it, so undo could move or restore another
+  player's work. Whenever someone else changes an object, any undo and redo
+  entry that holds it is dropped, replacing the level clears the history, and
+  remote moves no longer go through the editor's undo-recording path.
+- **Objects no longer move on their own.** A move from another player that
+  arrives while you are still dragging an object - or within a second of your
+  own move - is ignored, so two edits to the same object cannot yank it back and
+  forth. Your own edit is sent and wins, and both editors end up on it.
+
 # v1.4.8
 
 - **Everything the editor saves now travels.** Checked against RobTop's official

@@ -1,5 +1,6 @@
 #include "SessionUi.hpp"
 
+#include <Geode/ui/BasedButtonSprite.hpp>
 #include <Geode/ui/Button.hpp>
 #include <Geode/ui/Notification.hpp>
 #include <Geode/ui/Popup.hpp>
@@ -36,6 +37,8 @@ constexpr char const* kRoomsID = "live-editor-rooms";
 constexpr char const* kHostID = "live-editor-host";
 constexpr char const* kPasswordID = "live-editor-password";
 constexpr float kRefreshInterval = 0.2f;
+// How often the editor retries an update check on its own while it stays open.
+constexpr float kAutoCheckInterval = 900.f;
 
 cocos2d::ccColor3B const kInk{234, 240, 248};
 cocos2d::ccColor3B const kMuted{150, 162, 178};
@@ -278,6 +281,31 @@ public:
             this->addChild(m_hint, 2);
         }
 
+        // A round button in the editor's own style that checks for updates, so
+        // the check is visible and can be run by hand. The badge lights up when
+        // a newer build is waiting.
+        if (auto* arrow = cocos2d::CCDrawNode::create()) {
+            cocos2d::ccColor4F gold{1.f, 0.84f, 0.376f, 1.f};
+            arrow->drawSegment({0.f, -8.f}, {0.f, 2.f}, 3.f, gold);
+            cocos2d::CCPoint head[] = {{-7.f, 1.f}, {7.f, 1.f}, {0.f, 10.f}};
+            arrow->drawPolygon(head, 3, gold, 0.f, gold);
+
+            auto* circle = geode::CircleButtonSprite::create(
+                arrow, geode::CircleBaseColor::Green, geode::CircleBaseSize::Small);
+            if (circle) {
+                m_update = CCMenuItemSpriteExtra::create(circle, this, menu_selector(LiveOverlay::onUpdate));
+                menu->addChild(m_update);
+            }
+
+            m_updateBadge = cocos2d::CCDrawNode::create();
+            if (m_updateBadge) {
+                cocos2d::ccColor4F dot{1.f, 0.55f, 0.2f, 1.f};
+                m_updateBadge->drawDot({0.f, 0.f}, 4.5f, dot);
+                m_updateBadge->setVisible(false);
+                this->addChild(m_updateBadge, 3);
+            }
+        }
+
         layout();
         refreshChip();
         return true;
@@ -304,6 +332,17 @@ public:
         if (m_editor) this->setVisible(!m_editor->m_uiHidden);
 
         m_session->tick(dt);
+
+        // Automatic update checks: one when the editor opens (in install()), then
+        // again while it stays open, so a check that failed on a bad moment is
+        // retried without the player doing anything.
+        m_autoCheckCooldown -= dt;
+        if (m_autoCheckCooldown <= 0.f) {
+            m_autoCheckCooldown = kAutoCheckInterval;
+            auto* mod = Mod::get();
+            if (mod && mod->getSettingValue<bool>("auto-update")) update::checkForUpdates(true);
+        }
+        refreshUpdateButton();
 
         // Toolbars move when the editor changes mode, so the chip looks for a
         // free spot a few times a second. It only moves when the spot changes.
@@ -348,24 +387,83 @@ private:
         float width = chipWidth();
         float height = chipHeight();
 
+        float buttonSize = m_update ? m_update->getContentSize().width * m_update->getScaleX() : 0.f;
+        float buttonGap = m_update ? 8.f : 0.f;
+        float rowHeight = std::max(height, buttonSize);
+        float rowWidth = buttonSize + buttonGap + width;
+
         float labelWidth = m_hint ? m_hint->getContentSize().width * m_hint->getScaleX() : 0.f;
         float labelHeight = m_hint ? nodeHeight(m_hint) : 0.f;
         float gap = labelHeight > 0.f ? 4.f : 0.f;
 
-        float boxWidth = std::max(width, labelWidth);
-        float boxHeight = height + labelHeight + gap;
+        float boxWidth = std::max(rowWidth, labelWidth);
+        float boxHeight = rowHeight + labelHeight + gap;
 
         auto spot = ui::placeWidget({size.width, size.height}, boxWidth, boxHeight,
                                     editorObstacles(m_editor, this), 10.f);
 
-        if (m_chip) m_chip->setPosition({spot.x, spot.y + (boxHeight - height) * 0.5f});
+        float rowLeft = spot.x - rowWidth * 0.5f;
+        float rowY = spot.y + (boxHeight - rowHeight) * 0.5f;
+        float chipX = rowLeft + buttonSize + buttonGap + width * 0.5f;
+
+        if (m_chip) m_chip->setPosition({chipX, rowY});
+        if (m_update) {
+            float buttonX = rowLeft + buttonSize * 0.5f;
+            m_update->setPosition({buttonX, rowY});
+            if (m_updateBadge) {
+                m_updateBadge->setPosition({buttonX + buttonSize * 0.3f, rowY + buttonSize * 0.3f});
+            }
+        }
 
         if (m_hint) {
             float half = labelWidth * 0.5f;
             float low = half + 4.f;
-            float x = std::clamp(spot.x, low, std::max(low, size.width - half - 4.f));
+            float x = std::clamp(chipX, low, std::max(low, size.width - half - 4.f));
             m_hint->setPosition({x, spot.y - (boxHeight - labelHeight) * 0.5f});
         }
+    }
+
+    void refreshUpdateButton() {
+        if (!m_updateBadge) return;
+        m_updateBadge->setVisible(!update::availableVersion().empty());
+    }
+
+    // Round button: when a build is waiting it offers the install, otherwise it
+    // shows the version and runs a check by hand.
+    void onUpdate(CCObject*) {
+        std::string current;
+        if (auto* mod = Mod::get()) current = mod->getVersion().toNonVString(false);
+
+        auto available = update::availableVersion();
+        if (!available.empty()) {
+            createQuickPopup(
+                "Update Live Editor?",
+                fmt::format("v{} is available - you have v{}. Download and install it now? "
+                            "The new build is used the next time Geometry Dash starts.",
+                            available, current),
+                "Later",
+                "Update",
+                [](FLAlertLayer*, bool update) {
+                    if (update) update::installAvailable();
+                },
+                true,
+                false
+            );
+            return;
+        }
+
+        createQuickPopup(
+            "Live Editor updates",
+            fmt::format("You have v{}.\n{}", current.empty() ? "?" : current,
+                        clip(update::status(), 90)),
+            "Close",
+            "Check now",
+            [](FLAlertLayer*, bool check) {
+                if (check) update::checkForUpdatesNow();
+            },
+            true,
+            false
+        );
     }
 
     void onOpen(CCObject*) {
@@ -543,9 +641,12 @@ private:
     CCMenuItemSpriteExtra* m_chip = nullptr;
     cocos2d::CCNode* m_chipSprite = nullptr;
     cocos2d::CCLabelBMFont* m_hint = nullptr;
+    CCMenuItemSpriteExtra* m_update = nullptr;
+    cocos2d::CCNode* m_updateBadge = nullptr;
     std::string m_hintText;
     float m_layoutCooldown = 0.f;
     float m_refreshCooldown = 0.f;
+    float m_autoCheckCooldown = kAutoCheckInterval;
     Session::State m_lastState = Session::State::Idle;
     bool m_mismatchShown = false;
     std::unordered_map<int, cocos2d::CCNode*> m_cursorNodes;
