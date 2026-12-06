@@ -1,3 +1,22 @@
+# v1.4.7
+
+- **Both players hear the same song.** A song change used to send only the new
+  id: the other editor kept playing the track it opened with, so one player
+  heard the new song and the other still heard the old one. A song change now
+  starts the new track in every editor, on join as well. If the song is a custom
+  one the other player has not downloaded, the game says so instead of leaving
+  the old track playing without explanation.
+- **Anyone's header change is shared.** Colours, song, background, font and the
+  other Level Settings used to travel only from the host, so a song or palette
+  picked by the other player never reached the host and the two editors drifted
+  apart. Whoever changes the header now shares the whole of it and everyone
+  applies it, so the last change wins and both sides match. Flicking through
+  colour pages is not treated as a change, so it no longer moves the other
+  player's palette window.
+- **Colour edits redraw immediately.** The new palette was applied but the
+  level's objects only picked it up after a reload; the editor now rebuilds
+  their colour sprites on the next update.
+
 # v1.4.6
 
 - **The update check survives GitHub's rate limit.** GitHub limits

@@ -172,6 +172,8 @@ void Session::fail(std::string message) {
     m_pendingObjects.clear();
     m_mismatchSummary.clear();
     m_pendingHostSettingsKnown = false;
+    m_sentSettings = {};
+    m_sentSettingsKnown = false;
     log::warn("Live Editor: {}", m_error);
 }
 
@@ -211,6 +213,8 @@ void Session::stopRoom() {
     m_pendingObjects.clear();
     m_mismatchSummary.clear();
     m_pendingHostSettingsKnown = false;
+    m_sentSettings = {};
+    m_sentSettingsKnown = false;
     m_outbox.clear();
     m_pendingAdds.clear();
     m_pendingRemoves.clear();
@@ -938,7 +942,29 @@ void Session::applySong(int songId, int audioTrack) {
     // fades the host set, stay as they are here until Level Settings is used.
     level->m_songID = songId;
     level->m_audioTrack = audioTrack;
+    restartMusic(songId);
     log::info("Live Editor: level song is now {} (track {})", songId, audioTrack);
+}
+
+void Session::restartMusic(int songId) {
+    if (!m_level || !m_level->m_level) return;
+
+    // Writing the id only changes what the level saves; the editor keeps
+    // playing the song it started with. Start the new file the way the game
+    // does after Level Settings, so both players hear the same track.
+    if (songId > 0) {
+        auto* downloads = MusicDownloadManager::sharedState();
+        if (!downloads || !downloads->isSongDownloaded(songId)) {
+            log::warn("Live Editor: custom song {} is not downloaded here", songId);
+            if (auto* notification = geode::Notification::create("Download the host's song to hear it here.", geode::NotificationIcon::Info)) {
+                notification->show();
+            }
+            return;
+        }
+    }
+    if (auto* game = GameManager::sharedState()) {
+        game->fadeInMusic(m_level->m_level->getAudioFileName());
+    }
 }
 
 void Session::applyColors(std::string const& colors) {
@@ -961,6 +987,11 @@ void Session::applyColors(std::string const& colors) {
         for (int id : extra) manager->removeColorAction(id);
     }
     if (!colors.empty()) manager->setupFromString(colors);
+
+    // The editor refreshes object colour sprites on its next update only while
+    // this is set; without it the palette changes but the level keeps the old
+    // colours until it is reloaded.
+    m_level->m_updateColorSprites = true;
 }
 
 void Session::applySettings(proto::LevelSettings const& host) {
@@ -1019,7 +1050,13 @@ void Session::applySettings(proto::LevelSettings const& host) {
     m_level->levelSettingsUpdated();
 
     m_applying = previous;
-    log::info("Live Editor: took the host's level header (song {}, {} colours)",
+
+    // This header is what everyone has now. Remembering it as ours keeps it
+    // from being sent straight back to the room as a change we made.
+    m_sentSettings = localLevelSettings();
+    m_sentSettingsKnown = true;
+
+    log::info("Live Editor: took the room's level header (song {}, {} colours)",
               host.songId, proto::colorChannelIds(host.colors).size());
 }
 
@@ -1035,11 +1072,18 @@ void Session::broadcastSettings() {
         m_sentSettingsKnown = true;
         return;
     }
-    if (settings == m_sentSettings) return;
+
+    // Flicking through colour pages is not a change to the level, so it must
+    // not pull the other player's palette window onto our page.
+    auto current = settings;
+    current.colorPage = 0;
+    auto sent = m_sentSettings;
+    sent.colorPage = 0;
+    if (current == sent) return;
 
     m_sentSettings = std::move(settings);
     enqueue(proto::makeSettings(m_sentSettings));
-    log::info("Live Editor: shared the host's level header");
+    log::info("Live Editor: shared the level header");
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1087,7 +1131,9 @@ void Session::tick(float dt) {
         m_shareCooldown -= dt;
         if (m_shareCooldown <= 0.f) {
             m_shareCooldown = 0.5f;
-            if (isHost()) broadcastSettings();
+            // Every member, not just the host: whoever changes the song or the
+            // colours shares it, and the rest follow.
+            broadcastSettings();
         }
 
         m_scanCooldown -= dt;

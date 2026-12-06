@@ -224,10 +224,10 @@ under **LIVE** then shows the code and how many players are inside.
 
 **Replace mine copies the host's objects and level header** into the level you
 opened: its song, custom colours, background, ground, font, start settings and
-the rest of the Level Settings values. It is not a file download. The host's
-header is also applied when you join and whenever the host changes something,
-so both editors look, sound and play the same. The prompt asks about objects
-only, because those are the part **Replace mine** has to erase and rebuild.
+the rest of the Level Settings values. It is not a file download. The header is
+applied when you join and whenever anyone in the room changes it, so both
+editors look, sound and play the same. The prompt asks about objects only,
+because those are the part **Replace mine** has to erase and rebuild.
 
 ### Private rooms and codes
 
@@ -250,8 +250,8 @@ host's, one prompt offers **Leave** or **Replace mine**.
 **Replace mine copies the host's objects and level header** into the level you
 opened, not a file. It also **erases the objects in your copy**, so only use it
 on a level you do not need. The header (song, colours, background, fonts, start
-settings) is applied automatically on join, and again whenever the host changes
-it; there is no settings prompt any more.
+settings) is applied automatically on join, and again whenever anyone in the
+room changes it; there is no settings prompt any more.
 
 ---
 
@@ -433,11 +433,13 @@ session started come from the host's snapshot; new objects get
 `clientId << 32 | counter`, so two people can create objects at the same moment
 without colliding.
 
-The join snapshot also carries the host's whole level header: song, custom
+The join snapshot also carries the room's whole level header: song, custom
 colours (the same `kS38` setup the game saves), background, ground, font and
-every Level Settings value. It is applied on join and again whenever the host
-changes it, so both editors build, play and save the same level. Only the
-objects are compared by the join check; the header is taken as-is.
+every Level Settings value. It is applied on join and again whenever any player
+changes it, so both editors build, play and save the same level. When the song
+changes, the editor is told to play the new track instead of leaving the old
+one running. Only the objects are compared by the join check; the header is
+taken as-is.
 
 The local editor is diffed a few times a second:
 
@@ -562,11 +564,15 @@ scripts/      pinned Android/Windows builds and the manifest generator
   editor layer it was made in, and remote objects are put in that layer, so the
   same object is in front for everyone. This is what makes two screenshots of
   one level match.
-- **The whole level header is synced.** The host's song, custom colours
-  (including the 24-channel palette), background, ground, font, start settings
-  and the rest of Level Settings are applied on join and on every change.
-  Colour channels only the host has are cleared, so the palettes match exactly
-  instead of merging.
+- **The whole level header is synced.** The song, custom colours (including the
+  24-channel palette), background, ground, font, start settings and the rest of
+  Level Settings are applied on join and on every change, from whichever player
+  makes it. A song change also restarts the editor music on the new track, so
+  both players hear the same music, not just save the same id. If the chosen
+  song is a custom one the other player does not have downloaded, the game says
+  so instead of silently playing the old track.
+  Colour channels only the room does not have are cleared, so the palettes
+  match exactly instead of merging, and the level redraws its colours at once.
 - Live *drag preview* is not drawn on other players' screens: they see the
   object snap to its new place once the edit settles.
 - Only one session at a time, and the relay has no persistence — restarting it

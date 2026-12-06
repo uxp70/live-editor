@@ -155,8 +155,13 @@ private:
     // start/gameplay settings, so both editors build and save the same level.
     void applySettings(proto::LevelSettings const& settings);
     void applySong(int songId, int audioTrack);
+    // Plays the song the new id points at: changing the id alone leaves the
+    // editor playing the track it started with, so the two players would hear
+    // different music.
+    void restartMusic(int songId);
     void applyColors(std::string const& colors);
-    // Host only: tells everyone when the level header changes mid-session.
+    // Tells the room when the level header changes mid-session. Whoever changes
+    // it shares the whole header; the last change wins.
     void broadcastSettings();
     // Puts a remote object in the editor layer it was created in.
     void applyLayer(GameObject* object, int layer);
@@ -254,6 +259,8 @@ private:
     std::string m_mismatchSummary;
     proto::LevelSettings m_pendingHostSettings;
     bool m_pendingHostSettingsKnown = false;
+    // The level header this player last had or sent. Every member compares
+    // against it, so one change is sent once and never echoed back.
     proto::LevelSettings m_sentSettings;
     bool m_sentSettingsKnown = false;
     float m_shareCooldown = 0.f;
