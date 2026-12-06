@@ -289,6 +289,12 @@ public:
             arrow->drawSegment({0.f, -8.f}, {0.f, 2.f}, 3.f, gold);
             cocos2d::CCPoint head[] = {{-7.f, 1.f}, {7.f, 1.f}, {0.f, 10.f}};
             arrow->drawPolygon(head, 3, gold, 0.f, gold);
+            // A draw node has no size of its own, and a round button sprite
+            // fits its icon by dividing by that size: zero made the scale 999,
+            // so this little gold arrow was drawn thirteen thousand pixels
+            // wide and its fill covered the whole editor in yellow. Give it
+            // the box it is drawn in and it is fitted like any other icon.
+            arrow->setContentSize({20.f, 20.f});
 
             auto* circle = geode::CircleButtonSprite::create(
                 arrow, geode::CircleBaseColor::Green, geode::CircleBaseSize::Small);

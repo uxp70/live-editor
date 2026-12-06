@@ -351,7 +351,8 @@ download. [`scripts/make-updates.py`](scripts/make-updates.py) still regenerates
 | *No session with that code* | Codes are 5 characters, letters and numbers. The relay may have restarted, which ends all rooms. |
 | *That session is full* | The room already has 8 players. |
 | *That room is locked* / *Wrong password* | Ask the host for the room password. The prompt reopens with the relay's reason. |
-| **Everything is one flat colour after joining** | v1.4.9 and earlier could clear the level's colour palette when the host's arrived empty; objects that point at a missing colour are drawn in one default colour. Update to **v1.4.10**, then leave the level **without saving** and open it again - the file on disk keeps its colours until you save over it. |
+| **The whole editor is covered in yellow or gold** | v1.4.9 and v1.4.10 drew the round update button's gold arrow at 999x, so its fill covered the editor. Update to **v1.4.11**. Your level was not touched: the objects, groups and colours are exactly as they were. |
+| **Everything is one flat colour after joining** | That was the palette bug fixed in **v1.4.10**: leave the level **without saving** once, then open it again - the file on disk keeps its colours until you save over it. |
 | **Your level differs from the host's** | The objects in your open level do not match the host's. **Replace mine** copies the host's objects and level header into that level and erases its objects. |
 | Nothing happens when pressing **Test** | Wait a second; the relay can take a moment on a slow connection. |
 | The **LIVE** chip is missing | Check that Geode loaded (the Geode button in the main menu) and that both the mod and Geode are the versions above. |

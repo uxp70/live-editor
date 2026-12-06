@@ -1,3 +1,14 @@
+# v1.4.11
+
+- **The whole editor is no longer covered in gold.** The arrow on the round
+  update button was a bare drawing node, which has no content size. Geode's
+  round button fits the icon it is given by dividing by that size, so a size of
+  zero made the arrow 999 times too big: its gold fill was drawn thousands of
+  pixels wide and covered the entire editor the moment the button was added.
+  The arrow now carries the 20x20 box it is drawn in, so it fits inside the
+  button like any other icon. Nothing in your level was ever changed by this -
+  it was the button, not the colour palette.
+
 # v1.4.10
 
 - **The level no longer turns one flat colour.** Joining a room applied the
