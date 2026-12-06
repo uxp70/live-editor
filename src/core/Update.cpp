@@ -86,6 +86,45 @@ std::string digestHex(std::string digest) {
     return {};
 }
 
+std::string trimCopy(std::string_view text) {
+    size_t first = 0;
+    size_t last = text.size();
+    while (first < last && (text[first] == ' ' || text[first] == '\t'
+                            || text[first] == '\r' || text[first] == '\n')) {
+        ++first;
+    }
+    while (last > first && (text[last - 1] == ' ' || text[last - 1] == '\t'
+                            || text[last - 1] == '\r' || text[last - 1] == '\n')) {
+        --last;
+    }
+    return std::string(text.substr(first, last - first));
+}
+
+// The text inside the first `open`/`close` pair at or after `from`.
+std::string between(std::string_view text, std::string_view open, std::string_view close,
+                    size_t from = 0) {
+    auto start = text.find(open, from);
+    if (start == std::string_view::npos) return {};
+    start += open.size();
+    auto end = text.find(close, start);
+    if (end == std::string_view::npos) return {};
+    return std::string(text.substr(start, end - start));
+}
+
+std::string lowerCopy(std::string value) {
+    std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    return value;
+}
+
+bool isSha256(std::string const& text) {
+    return text.size() == 64
+        && std::all_of(text.begin(), text.end(), [](unsigned char c) {
+               return std::isxdigit(c) != 0;
+           });
+}
+
 }  // namespace
 
 Manifest parseManifest(std::string_view json) {
@@ -174,6 +213,84 @@ Manifest parseRelease(std::string_view json) {
 
     manifest.ok = true;
     return manifest;
+}
+
+std::string releaseAssetName(std::string const& platform) {
+    if (platform == "windows") return "buffy.live-editor-windows-x64.geode";
+    if (platform == "android64") return "buffy.live-editor-android64.geode";
+    return {};
+}
+
+Manifest parseAtomFeed(std::string_view xml, std::string_view downloadBase) {
+    Manifest manifest;
+
+    // The feed is a list of releases, newest first. Only the first entry is
+    // read: it is the current release, which is what an update check wants.
+    auto entry = xml.find("<entry");
+    if (entry == std::string_view::npos) {
+        manifest.error = "the release feed lists no releases";
+        return manifest;
+    }
+
+    // The id ends in the tag (`tag:github.com,2008:Repository/1234/v1.4.5`),
+    // which stays right even when the release's title is a sentence.
+    auto id = trimCopy(between(xml, "<id>", "</id>", entry));
+    auto slash = id.find_last_of('/');
+    auto tag = slash == std::string::npos ? std::string() : id.substr(slash + 1);
+    tag = trimCopy(tag);
+
+    // A title like "Live Editor v1.5.0" is the fallback when the id is odd, so
+    // only a v followed by a digit counts - not every v in the sentence.
+    if (tag.empty()) {
+        auto title = trimCopy(between(xml, "<title>", "</title>", entry));
+        for (size_t i = 0; i + 1 < title.size(); ++i) {
+            if ((title[i] == 'v' || title[i] == 'V')
+                && std::isdigit(static_cast<unsigned char>(title[i + 1]))) {
+                tag = trimCopy(std::string_view(title).substr(i));
+                break;
+            }
+        }
+    }
+
+    if (tag.empty()) {
+        manifest.error = "the release feed has no version";
+        return manifest;
+    }
+
+    manifest.version = tag;
+    if (manifest.version.front() == 'v' || manifest.version.front() == 'V') {
+        manifest.version.erase(manifest.version.begin());
+    }
+    if (manifest.version.empty() || !std::isdigit(static_cast<unsigned char>(manifest.version.front()))) {
+        manifest.error = "the release feed has no version";
+        return manifest;
+    }
+
+    auto base = std::string(downloadBase);
+    while (!base.empty() && base.back() == '/') base.pop_back();
+
+    auto add = [&](std::string const& platform, Package& target) {
+        auto name = releaseAssetName(platform);
+        if (name.empty()) return;
+        target.url = base + "/" + tag + "/" + name;
+    };
+    add("windows", manifest.windows);
+    add("android64", manifest.android64);
+
+    manifest.ok = true;
+    return manifest;
+}
+
+std::string parseChecksum(std::string_view text) {
+    // Sidecars are written as "<hex>" or "<hex>  <file>"; take the first
+    // whitespace-separated word and only accept a complete SHA-256.
+    size_t i = 0;
+    while (i < text.size() && std::isspace(static_cast<unsigned char>(text[i]))) ++i;
+    size_t start = i;
+    while (i < text.size() && !std::isspace(static_cast<unsigned char>(text[i]))) ++i;
+
+    auto word = lowerCopy(std::string(text.substr(start, i - start)));
+    return isSha256(word) ? word : std::string();
 }
 
 int compareVersions(std::string_view a, std::string_view b) {

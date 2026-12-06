@@ -41,7 +41,9 @@ ANDROID
 
 UPDATES
   The mod updates itself from the GitHub releases: opening the editor asks
-  GitHub for the newest release and offers to install it. Keep the .geode files
+  GitHub for the newest release and offers to install it. If GitHub is rate
+  limiting, it reads GitHub's release feed instead. "Check for updates" in
+  Server setup asks right away and shows the answer. Keep the .geode files
   and updates.json in this folder too - they are the fallback when GitHub
   cannot be reached.
 

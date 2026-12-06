@@ -1047,7 +1047,7 @@ private:
     }
 
     bool init(std::shared_ptr<Session> session) {
-        if (!initPanel(style::kWindowWidth, 310.f)) return false;
+        if (!initPanel(style::kWindowWidth, 360.f)) return false;
 
         m_session = std::move(session);
         if (!m_session) return false;
@@ -1089,6 +1089,8 @@ private:
         auto* testBtn = addButton(content, "Test", style::kSecondary, [this](Button*) { test(); });
         auto* copyBtn = addButton(content, "Copy address for friends", style::kSecondary,
                                   [this](Button*) { copyShare(); });
+        auto* checkBtn = addButton(content, "Check for updates", style::kSecondary,
+                                   [this](Button*) { checkUpdates(); });
 
         m_status = makeLabel("", "chatFont.fnt", style::kBody, kMuted);
         if (m_status) {
@@ -1112,6 +1114,7 @@ private:
         stack.line(m_input);
         stack.row({{pasteBtn, -126.f}, {saveBtn, 0.f}, {testBtn, 128.f}});
         stack.line(copyBtn);
+        stack.line(checkBtn, style::kGap + 2.f);
         stack.line(m_status);
         stack.line(m_version, 0.f);
 
@@ -1121,9 +1124,11 @@ private:
     }
 
     void update(float dt) override {
-        // A check started by Test finishes while this panel is open, so the
-        // footer follows the updater instead of freezing at whatever it said.
+        // A check started by Test or by Check for updates finishes while this
+        // panel is open, so the footer follows the updater instead of freezing
+        // at whatever it said.
         refreshVersion();
+        refreshChecked();
 
         if (!m_testing || !m_session) return;
         if (m_session->roomsLoading()) return;
@@ -1156,6 +1161,35 @@ private:
         if (!m_version || update::status() == m_lastUpdate) return;
         m_lastUpdate = update::status();
         m_version->setString(versionLine().c_str());
+    }
+
+    // Check for updates asks GitHub even when automatic updates are off, then
+    // reports the answer under the buttons - the same place Test reports to.
+    void checkUpdates() {
+        m_checkingUpdate = true;
+        setStatus("Checking the GitHub releases...", kMuted);
+        update::checkForUpdatesNow();
+    }
+
+    // The check runs on the network thread; once it is done its one-line result
+    // is put under the buttons, coloured by what it says.
+    void refreshChecked() {
+        if (!m_checkingUpdate || update::busy()) return;
+        m_checkingUpdate = false;
+
+        auto& result = update::status();
+        m_lastUpdate = result;
+        if (m_version) m_version->setString(versionLine().c_str());
+
+        if (result == "up to date" || result.rfind("downloaded", 0) == 0) {
+            setStatus(result.c_str(), kGreen);
+        } else if (result.find("available") != std::string::npos
+                   || result.find("rate limiting") != std::string::npos
+                   || result.find("checking") != std::string::npos) {
+            setStatus(result.c_str(), kGold);
+        } else {
+            setStatus(result.c_str(), kRed);
+        }
     }
 
     void setStatus(std::string const& text, cocos2d::ccColor3B colour) {
@@ -1241,6 +1275,7 @@ private:
     cocos2d::CCLabelBMFont* m_version = nullptr;
     std::string m_lastUpdate;
     bool m_testing = false;
+    bool m_checkingUpdate = false;
 };
 
 /* ------------------------------------------------------------------------- */

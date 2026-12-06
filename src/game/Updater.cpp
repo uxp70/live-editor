@@ -26,11 +26,26 @@ namespace {
 constexpr char const* kReleaseEndpoint =
     "https://api.github.com/repos/uxp70/live-editor/releases/latest";
 
+// The same releases as an Atom feed, which GitHub serves without the REST API's
+// per-IP limit. It lists no assets, so the packages are addressed by their
+// published names and verified with the `.sha256` file beside each one.
+constexpr char const* kFeedEndpoint =
+    "https://github.com/uxp70/live-editor/releases.atom";
+constexpr char const* kDownloadBase =
+    "https://github.com/uxp70/live-editor/releases/download";
+
 struct State {
     bool checked = false;
     bool busy = false;
     bool installed = false;
     bool prompted = false;
+    // One check walks a chain of sources (GitHub API, relay, release feed).
+    // These keep it from going round in circles when every one of them fails.
+    bool relayTried = false;
+    bool feedTried = false;
+    // A check the player started from Server setup reports into that panel, so
+    // it does not also pop the overlay's prompt.
+    bool quiet = false;
     std::string status = "not checked yet";
     std::string availableVersion;
     std::string availableBase;
@@ -79,6 +94,9 @@ void fail(std::string message) {
 // with a checksum: asking and then failing would be worse than saying so.
 void offer(std::string base, Manifest const& manifest) {
     auto& s = state();
+    // Consumed here so every way out of this function ends the quiet check.
+    bool quiet = s.quiet;
+    s.quiet = false;
     s.busy = false;
 
     auto package = packageFor(manifest, platformKey());
@@ -93,7 +111,7 @@ void offer(std::string base, Manifest const& manifest) {
         return;
     }
 
-    if (s.availableVersion != manifest.version) s.prompted = false;
+    if (s.availableVersion != manifest.version) s.prompted = quiet;
     s.availableVersion = manifest.version;
     s.availableBase = std::move(base);
     s.pending = manifest;
@@ -101,7 +119,35 @@ void offer(std::string base, Manifest const& manifest) {
     log::info("Live Editor update: {}", s.status);
 }
 
-void checkRelay(std::string base, bool fallback);
+void checkRelay(std::string base);
+void checkFeed(std::string const& relayBase);
+
+// Every route failed: report it and leave the check retryable next session.
+void giveUp(std::string message) {
+    auto& s = state();
+    s.busy = false;
+    s.checked = false;
+    s.status = std::move(message);
+    log::warn("Live Editor update: {}", s.status);
+}
+
+// The GitHub API refused this call for a reason that may not affect the other
+// routes (usually the unauthenticated rate limit), so try the next source.
+// A relay the player keeps beside them is tried first; otherwise the release
+// feed, which needs no relay at all.
+void tryNextSource(std::string const& relayBase, std::string message) {
+    auto& s = state();
+    if (!relayBase.empty() && !s.relayTried) {
+        checkRelay(relayBase);
+        return;
+    }
+    if (!s.feedTried) {
+        log::info("Live Editor update: {} - trying the release feed", message);
+        checkFeed(relayBase);
+        return;
+    }
+    giveUp(std::move(message));
+}
 
 void checkGithub(std::string const& relayBase) {
     auto request = web::WebRequest().timeout(asp::Duration::fromSecs(15.0));
@@ -113,29 +159,24 @@ void checkGithub(std::string const& relayBase) {
         auto& s = state();
 
         if (!response.ok()) {
-            if (!relayBase.empty()) {
-                checkRelay(relayBase, true);
+            // 403 and 429 are what GitHub sends when this IP has used up its
+            // unauthenticated API allowance. Nothing is wrong with the release,
+            // only with this route, so the check keeps going instead of ending
+            // the session with "failed".
+            if (response.code() == 403 || response.code() == 429) {
+                s.status = "GitHub is rate limiting - checking the release feed...";
+                log::info("Live Editor update: GitHub HTTP {} - using the release feed",
+                          response.code());
+                checkFeed(relayBase);
                 return;
             }
-            s.busy = false;
-            // Not marked as checked: a temporary outage should be retried by
-            // the next check instead of staying broken for the whole session.
-            s.checked = false;
-            s.status = fmt::format("the update check failed (HTTP {})", response.code());
-            log::info("Live Editor update: {}", s.status);
+            tryNextSource(relayBase, fmt::format("the update check failed (HTTP {})", response.code()));
             return;
         }
 
         auto manifest = parseRelease(response.string().unwrapOr(std::string()));
         if (!manifest.ok) {
-            if (!relayBase.empty()) {
-                checkRelay(relayBase, true);
-                return;
-            }
-            s.busy = false;
-            s.checked = false;
-            s.status = manifest.error;
-            log::warn("Live Editor update: {}", s.status);
+            tryNextSource(relayBase, manifest.error);
             return;
         }
 
@@ -151,29 +192,24 @@ void checkGithub(std::string const& relayBase) {
 
 // The relay manifest is the older update path and the fallback when GitHub
 // cannot be reached. A relay from before the feature simply has no file.
-void checkRelay(std::string base, bool fallback) {
+void checkRelay(std::string base) {
     auto& s = state();
+    s.relayTried = true;
 
     async::spawn(web::WebRequest().timeout(asp::Duration::fromSecs(15.0)).get(base + "/updates.json"),
-                 [base, fallback](web::WebResponse response) {
+                 [base](web::WebResponse response) {
         auto& s = state();
 
         if (!response.ok()) {
-            s.busy = false;
-            s.checked = false;
-            s.status = response.code() == 404
+            tryNextSource(base, response.code() == 404
                 ? "the update check found no update information"
-                : fmt::format("the update check failed (HTTP {})", response.code());
-            log::info("Live Editor update: {}{}", s.status, fallback ? " (relay fallback)" : "");
+                : fmt::format("the update check failed (HTTP {})", response.code()));
             return;
         }
 
         auto manifest = parseManifest(response.string().unwrapOr(std::string()));
         if (!manifest.ok) {
-            s.busy = false;
-            s.checked = false;
-            s.status = manifest.error;
-            log::warn("Live Editor update: {}", s.status);
+            tryNextSource(base, manifest.error);
             return;
         }
 
@@ -184,6 +220,74 @@ void checkRelay(std::string base, bool fallback) {
         }
 
         offer(base, manifest);
+    });
+}
+
+// The release feed needs no API allowance, which is what keeps the check
+// working when GitHub has rate limited this IP. It names the newest release but
+// no assets, so packages are addressed by their published names and their hash
+// is read from the `.sha256` file next to each one.
+void checkFeed(std::string const& relayBase) {
+    auto& s = state();
+    s.feedTried = true;
+
+    auto request = web::WebRequest().timeout(asp::Duration::fromSecs(15.0));
+    request.header("Accept", "application/atom+xml");
+
+    async::spawn(request.get(kFeedEndpoint), [relayBase](web::WebResponse response) {
+        auto& s = state();
+
+        if (!response.ok()) {
+            tryNextSource(relayBase, fmt::format("the update check failed (HTTP {})", response.code()));
+            return;
+        }
+
+        auto manifest = parseAtomFeed(response.string().unwrapOr(std::string()), kDownloadBase);
+        if (!manifest.ok) {
+            tryNextSource(relayBase, manifest.error);
+            return;
+        }
+
+        if (!isNewer(currentVersion(), manifest.version)) {
+            s.busy = false;
+            s.status = "up to date";
+            return;
+        }
+
+        auto package = packageFor(manifest, platformKey());
+        if (!package.valid()) {
+            // This platform ships no package: the offer says to install by hand.
+            offer(std::string(), manifest);
+            return;
+        }
+
+        auto sidecar = package.url + ".sha256";
+        s.status = fmt::format("v{} is available - reading its checksum...", manifest.version);
+        log::info("Live Editor update: {} ({})", s.status, sidecar);
+
+        async::spawn(web::WebRequest().timeout(asp::Duration::fromSecs(15.0)).get(sidecar),
+                     [manifest = manifest, sidecar](web::WebResponse file) {
+            auto& s = state();
+
+            auto hash = file.ok() ? parseChecksum(file.string().unwrapOr(std::string()))
+                                  : std::string();
+            if (hash.empty()) {
+                // A newer build exists but nothing vouches for its bytes, so it
+                // is not offered for automatic install.
+                s.busy = false;
+                s.status = fmt::format("v{} is available - install it from the release page",
+                                       manifest.version);
+                log::warn("Live Editor update: {} (no checksum at {})", s.status, sidecar);
+                return;
+            }
+
+            auto filled = manifest;
+            auto platform = platformKey();
+            if (platform == "windows") filled.windows.sha256 = std::move(hash);
+            else if (platform == "android64") filled.android64.sha256 = std::move(hash);
+
+            offer(std::string(), filled);
+        });
     });
 }
 
@@ -319,6 +423,28 @@ void checkForUpdates(bool force) {
 
     s.checked = true;
     s.busy = true;
+    s.relayTried = false;
+    s.feedTried = false;
+    s.quiet = false;
+    s.status = "checking for a newer build...";
+
+    checkGithub(base);
+}
+
+void checkForUpdatesNow() {
+    auto& s = state();
+    if (s.busy || s.installed) return;
+    if (!Mod::get()) return;
+
+    auto base = normaliseRelayUrl(Mod::get()->getSettingValue<std::string>("server-url"));
+
+    s.checked = true;
+    s.busy = true;
+    s.relayTried = false;
+    s.feedTried = false;
+    // The panel that asked reports the answer itself, so no popup for this one.
+    s.quiet = true;
+    s.prompted = true;
     s.status = "checking for a newer build...";
 
     checkGithub(base);
@@ -343,6 +469,10 @@ void installAvailable() {
     s.availableBase.clear();
 
     installPackage(base, manifest);
+}
+
+bool busy() {
+    return state().busy;
 }
 
 std::string const& status() {

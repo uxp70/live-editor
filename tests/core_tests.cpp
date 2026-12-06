@@ -724,6 +724,72 @@ static void testGithubRelease() {
     CHECK(!parseRelease(R"({"assets":[]})").ok);
 }
 
+// The fallback used when GitHub's unauthenticated API is rate limited: the
+// releases Atom feed, plus the .sha256 sidecar published with each asset.
+static void testFeedFallback() {
+    using namespace liveedit::update;
+
+    std::string feed = R"(<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xml:lang="en-US">
+  <id>tag:github.com,2008:https://github.com/o/r/releases</id>
+  <title>Release notes from r</title>
+  <entry>
+    <id>tag:github.com,2008:Repository/1484924847/v1.6.0</id>
+    <link rel="alternate" type="text/html" href="https://github.com/o/r/releases/tag/v1.6.0"/>
+    <title>Live Editor v1.6.0</title>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1484924847/v1.5.0</id>
+    <title>Live Editor v1.5.0</title>
+  </entry>
+</feed>)";
+
+    auto manifest = parseAtomFeed(feed, "https://github.com/o/r/releases/download");
+    CHECK(manifest.ok);
+    CHECK_EQ(manifest.version, std::string("1.6.0"));
+    // The newest entry wins, and every package URL is the release download for
+    // the same tag, so a rate-limited API can still install the newest build.
+    CHECK_EQ(manifest.windows.url,
+             std::string("https://github.com/o/r/releases/download/v1.6.0/"
+                         "buffy.live-editor-windows-x64.geode"));
+    CHECK_EQ(manifest.android64.url,
+             std::string("https://github.com/o/r/releases/download/v1.6.0/"
+                         "buffy.live-editor-android64.geode"));
+    // Hashes are not in the feed: they come from the assets' sidecars.
+    CHECK(manifest.windows.sha256.empty());
+    CHECK(packageFor(manifest, "macos").url.empty());
+
+    // A trailing slash on the base does not double up.
+    auto slash = parseAtomFeed(feed, "https://github.com/o/r/releases/download/");
+    CHECK_EQ(slash.windows.url, manifest.windows.url);
+
+    // A release whose title is a sentence still names its tag in the id.
+    auto named = parseAtomFeed(
+        R"(<feed><entry><id>tag:github.com,2008:Repository/1/v2.0.1</id>"
+        R"(<title>A big release</title></entry></feed>)",
+        "https://x/download");
+    CHECK(named.ok);
+    CHECK_EQ(named.version, std::string("2.0.1"));
+
+    // Broken input is an error, never a crash.
+    CHECK(!parseAtomFeed("", "https://x").ok);
+    CHECK(!parseAtomFeed("<feed></feed>", "https://x").ok);
+    CHECK(!parseAtomFeed("<feed><entry><title>No tag here</title></entry></feed>", "https://x").ok);
+
+    std::string hash = "b70163904dff31d2acc824bdc73e21210838c4ed8f185f93ec32e0b41bbf22c5";
+    CHECK_EQ(parseChecksum(hash + "\n"), hash);
+    CHECK_EQ(parseChecksum(hash + "  buffy.live-editor-android64.geode\n"), hash);
+    CHECK_EQ(parseChecksum("B70163904DFF31D2ACC824BDC73E21210838C4ED8F185F93EC32E0B41BBF22C5"), hash);
+    // Anything that is not a whole SHA-256 is refused rather than trusted.
+    CHECK(parseChecksum("").empty());
+    CHECK(parseChecksum("abc123").empty());
+    CHECK(parseChecksum("<html>not found</html>").empty());
+
+    CHECK_EQ(releaseAssetName("windows"), std::string("buffy.live-editor-windows-x64.geode"));
+    CHECK_EQ(releaseAssetName("android64"), std::string("buffy.live-editor-android64.geode"));
+    CHECK(releaseAssetName("macos").empty());
+}
+
 int main() {
     testJsonBasics();
     testJsonEscapes();
@@ -746,6 +812,7 @@ int main() {
     testVersionCompare();
     testUpdateManifest();
     testGithubRelease();
+    testFeedFallback();
 
     if (g_failures == 0) {
         std::printf("OK: %d checks passed\n", g_checks);

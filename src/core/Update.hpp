@@ -53,6 +53,23 @@ Manifest parseManifest(std::string_view json);
 // ignored. The digest is what the download is checked against.
 Manifest parseRelease(std::string_view json);
 
+// The file every build of this mod publishes for a platform ("windows",
+// "android64"), or an empty string for a platform that ships no package.
+// Release URLs are built from these names, so they are the one place the
+// asset naming lives.
+std::string releaseAssetName(std::string const& platform);
+
+// Parses GitHub's releases Atom feed (`.../releases.atom`) into a manifest for
+// the newest release. This is the fallback when the REST API is rate limited:
+// the feed has no such limit, but it lists no assets either, so each package's
+// URL is built from `downloadBase` (the repository's `/releases/download`) and
+// the tag, and its SHA-256 comes from the asset's `.sha256` sidecar file.
+Manifest parseAtomFeed(std::string_view xml, std::string_view downloadBase);
+
+// Reads an asset's `.sha256` sidecar (`<hex>` or `<hex>  <name>`). Returns the
+// lowercase hex, or an empty string when the text holds no SHA-256.
+std::string parseChecksum(std::string_view text);
+
 // Compares dotted numeric versions: "1.10.0" is newer than "1.9.9", "v1.4" and
 // "1.4.0" are the same, and a pre-release suffix is ignored.
 int compareVersions(std::string_view a, std::string_view b);

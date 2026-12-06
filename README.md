@@ -261,7 +261,7 @@ it; there is no settings prompt any more.
 | --- | --- | --- |
 | **LIVE chip** | in the editor | Opens the Build Together window. Its line shows the session code and player count, or **tap to fix** after an error. It hides when you hide the editor UI. |
 | **Build Together** | press **LIVE** | The main window: **Host a session**, **Browse rooms**, **Rejoin**, a code box with **Join**, your relay address and **Server setup**. |
-| **Server setup** | bottom of Build Together | The relay address: **Paste**, **Save**, **Test**, **Copy address for friends**. The footer shows the version and update status. |
+| **Server setup** | bottom of Build Together | The relay address: **Paste**, **Save**, **Test**, **Copy address for friends**, **Check for updates**. The footer shows the version and update status. |
 | **New session** | **Host a session** | An optional room name and password, then **Create session**. |
 | **Rooms** | **Browse rooms** | Live room list with **Join** on each row, plus **Refresh** and **New session**. Refreshes itself every 3 seconds. |
 | **Password** | joining a locked room | Type the room password and press **Join**. It is not saved anywhere. |
@@ -281,14 +281,16 @@ Other editor behaviour:
 
 ## Updates: automatic
 
-**Yes — the mod updates itself from the GitHub releases.** There is no update
-button and no version number to compare.
+**Yes — the mod updates itself from the GitHub releases.** There is no version
+number to compare by hand; **Check for updates** in Server setup asks on demand
+whenever you want to be sure.
 
 How it works:
 
 1. When you open the editor, the mod asks GitHub for the newest release
    (`/repos/uxp70/live-editor/releases/latest`). A successful **Test** in
-   Server setup also starts a check.
+   Server setup also starts a check, and **Check for updates** starts one
+   whenever you press it — with automatic updates off too.
 2. If that release is newer than the installed mod, an **Update Live Editor?**
    prompt shows both versions. **Update** downloads the release's `.geode` for
    your platform from the release itself; **Later** keeps the current build and
@@ -305,7 +307,12 @@ Controls and details:
 
 - **Install updates automatically** in the mod's settings (on by default) turns
   the check and the prompt off. The installed version is then kept.
-- If GitHub cannot be reached, the updater falls back to your relay's
+- **GitHub's API being rate limited does not break the check.** GitHub allows
+  only a limited number of unauthenticated API calls per IP and answers
+  HTTP 403/429 after that. The mod then reads GitHub's release feed, which has
+  no such limit, takes the newest tag from it and checks the build against the
+  `.sha256` file published next to it.
+- If GitHub cannot be reached at all, the updater falls back to your relay's
   `/updates.json`, so a host who keeps the packages beside the relay can still
   deliver them.
 - If the platform keeps the running `.geode` locked, the verified download is

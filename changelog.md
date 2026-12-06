@@ -1,3 +1,15 @@
+# v1.4.6
+
+- **The update check survives GitHub's rate limit.** GitHub limits
+  unauthenticated API calls per IP and answers 403/429 once that allowance is
+  used up. That no longer ends the check: the mod then reads GitHub's release
+  feed, which has no such limit, and verifies the newest build against the
+  `.sha256` file published beside it. The relay's `updates.json` is still used
+  when the player has a relay and the feed cannot be read.
+- **Check for updates in Server setup.** A new button checks immediately - also
+  when automatic updates are turned off - and shows the answer under the
+  buttons: `up to date`, `v1.5.0 is available`, or what went wrong.
+
 # v1.4.5
 
 - **Updates come from the GitHub releases.** Opening the editor now asks
