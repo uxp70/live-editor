@@ -642,7 +642,7 @@ private:
     cocos2d::CCNode* m_chipSprite = nullptr;
     cocos2d::CCLabelBMFont* m_hint = nullptr;
     CCMenuItemSpriteExtra* m_update = nullptr;
-    cocos2d::CCNode* m_updateBadge = nullptr;
+    cocos2d::CCDrawNode* m_updateBadge = nullptr;
     std::string m_hintText;
     float m_layoutCooldown = 0.f;
     float m_refreshCooldown = 0.f;
