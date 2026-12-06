@@ -70,6 +70,10 @@ struct LevelSettings {
     bool enableImpulseFix = false;
     bool freeMode = false;
     bool noTimePenalty = false;
+    // The kS38 colour setup exactly as the game writes it into the level.
+    std::string colors;
+    // kS39: the colour page shown in the colour window.
+    int colorPage = 0;
 
     bool operator==(LevelSettings const&) const = default;
 };
@@ -96,6 +100,8 @@ enum class EventType {
     Snapshot,
     // The host picked a different level song; every member applies it.
     Song,
+    // The host's level header changed (colours, background, start settings).
+    Settings,
     Add,
     Move,
     Replace,
@@ -137,6 +143,11 @@ struct Event {
 Json makeHello();
 Json makeCursor(double x, double y);
 Json makeSong(int songId, int audioTrack);
+Json makeSettings(LevelSettings const& settings);
+
+// The channel ids (``6_<id>_``) in a kS38 colour setup. Used to clear colours
+// the host does not have, so both palettes are identical, not just merged.
+std::vector<int> colorChannelIds(std::string_view colors);
 Json makeAdd(std::vector<SnapshotEntry> const& objects);
 Json makeMove(Transform const& transform);
 Json makeReplace(SnapshotEntry const& object);

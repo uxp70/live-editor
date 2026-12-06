@@ -320,7 +320,6 @@ public:
         refreshChip();
         refreshCursors();
         refreshMismatch();
-        refreshSettingsWarning();
     }
 
 private:
@@ -491,9 +490,9 @@ private:
             auto summary = m_session->mismatchSummary();
             createQuickPopup(
                 "Different levels",
-                summary + "\n\nJoin from any open level. Replace mine copies only the host's objects "
-                          "into this level - not the song, background or level settings - and erases "
-                          "your objects.",
+                summary + "\n\nJoin from any open level. Replace mine copies the host's objects "
+                          "and level header (song, colours, background, start settings) into this "
+                          "level, and erases your objects.",
                 "Leave",
                 "Replace mine",
                 [session](FLAlertLayer*, bool replace) {
@@ -509,15 +508,6 @@ private:
             );
         } else if (!pending) {
             m_mismatchShown = false;
-        }
-    }
-
-    void refreshSettingsWarning() {
-        if (!m_session || m_session->state() != Session::State::Active) return;
-        auto warning = m_session->takeSettingsWarning();
-        if (warning.empty()) return;
-        if (auto* alert = FLAlertLayer::create("Settings differ", warning, "OK")) {
-            alert->show();
         }
     }
 

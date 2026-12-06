@@ -220,6 +220,8 @@ static void testProtocolRoundTrip() {
     settings.enableImpulseFix = true;
     settings.freeMode = true;
     settings.noTimePenalty = true;
+    settings.colors = "1_255_2_0_3_0_6_1_18_0_8_1|1_12_2_34_3_56_6_1000_7_0.5_15_1_|";
+    settings.colorPage = 2;
     auto snapshotEvent = parseEvent(makeSnapshot(7, objects, 2, true, settings));
     CHECK(snapshotEvent.type == EventType::Snapshot);
     CHECK(snapshotEvent.hasSettings);
@@ -227,8 +229,23 @@ static void testProtocolRoundTrip() {
     CHECK_EQ(snapshotEvent.settings.songId, 123456);
     CHECK_EQ(snapshotEvent.settings.background, 4);
     CHECK_EQ(snapshotEvent.settings.songOffset, 1.25f);
+    CHECK_EQ(snapshotEvent.settings.colors, settings.colors);
+    CHECK_EQ(snapshotEvent.settings.colorPage, 2);
     CHECK_EQ(snapshotEvent.objects.size(), size_t(2));
     CHECK(snapshotEvent.snapshotDone);
+
+    auto settingsEvent = parseEvent(makeSettings(settings));
+    CHECK(settingsEvent.type == EventType::Settings);
+    CHECK(settingsEvent.hasSettings);
+    CHECK(settingsEvent.settings == settings);
+
+    // The palette sync clears colours the host does not define, so the ids in
+    // a setup string have to be readable.
+    auto ids = colorChannelIds(settings.colors);
+    CHECK_EQ(ids.size(), size_t(2));
+    CHECK_EQ(ids[0], 1);
+    CHECK_EQ(ids[1], 1000);
+    CHECK(colorChannelIds("").empty());
 }
 
 static void testProtocolCorruptInput() {

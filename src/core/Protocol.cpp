@@ -41,6 +41,7 @@ EventType eventTypeFromName(std::string_view name) {
     if (name == "member-leave") return EventType::MemberLeave;
     if (name == "snapshot") return EventType::Snapshot;
     if (name == "song") return EventType::Song;
+    if (name == "settings") return EventType::Settings;
     if (name == "add") return EventType::Add;
     if (name == "move") return EventType::Move;
     if (name == "replace") return EventType::Replace;
@@ -101,6 +102,8 @@ Json levelSettingsToJson(LevelSettings const& s) {
     json.set("impulseFix", s.enableImpulseFix);
     json.set("freeMode", s.freeMode);
     json.set("noTimePenalty", s.noTimePenalty);
+    json.set("colors", s.colors);
+    json.set("colorPage", s.colorPage);
     return json;
 }
 
@@ -147,6 +150,8 @@ LevelSettings levelSettingsFromJson(Json const& json) {
     if (auto const* v = json.find("impulseFix")) s.enableImpulseFix = v->asBool();
     if (auto const* v = json.find("freeMode")) s.freeMode = v->asBool();
     if (auto const* v = json.find("noTimePenalty")) s.noTimePenalty = v->asBool();
+    if (auto const* v = json.find("colors")) s.colors = v->asString();
+    if (auto const* v = json.find("colorPage")) s.colorPage = static_cast<int>(v->asInt());
     return s;
 }
 
@@ -168,6 +173,38 @@ Json makeSong(int songId, int audioTrack) {
     json.set("song", songId);
     json.set("track", audioTrack);
     return json;
+}
+
+Json makeSettings(LevelSettings const& settings) {
+    Json json = baseMessage("settings");
+    json.set("settings", levelSettingsToJson(settings));
+    return json;
+}
+
+std::vector<int> colorChannelIds(std::string_view colors) {
+    std::vector<int> ids;
+    size_t start = 0;
+    while (start < colors.size()) {
+        size_t end = colors.find('|', start);
+        if (end == std::string_view::npos) end = colors.size();
+
+        // Every channel is a run of ``key_value_`` pairs; key 6 is its id.
+        size_t pos = start;
+        while (pos < end) {
+            size_t keyEnd = colors.find('_', pos);
+            if (keyEnd == std::string_view::npos || keyEnd >= end) break;
+            size_t valueStart = keyEnd + 1;
+            size_t valueEnd = colors.find('_', valueStart);
+            if (valueEnd == std::string_view::npos || valueEnd > end) valueEnd = end;
+
+            if (colors.substr(pos, keyEnd - pos) == "6" && valueEnd > valueStart) {
+                ids.push_back(std::atoi(std::string(colors.substr(valueStart, valueEnd - valueStart)).c_str()));
+            }
+            pos = valueEnd + 1;
+        }
+        start = end + 1;
+    }
+    return ids;
 }
 
 Json makeAdd(std::vector<SnapshotEntry> const& objects) {
@@ -369,6 +406,13 @@ Event parseEvent(Json const& json) {
             if (song) event.songId = static_cast<int>(song->asInt());
             if (track) event.audioTrack = static_cast<int>(track->asInt());
             event.hasSong = song != nullptr || track != nullptr;
+            break;
+        }
+        case EventType::Settings: {
+            if (auto const* settings = json.find("settings"); settings && settings->isObject()) {
+                event.settings = levelSettingsFromJson(*settings);
+                event.hasSettings = true;
+            }
             break;
         }
         case EventType::Move: {

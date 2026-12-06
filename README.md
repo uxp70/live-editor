@@ -192,7 +192,7 @@ you press Paste or Test; the **Save** button stores an address without testing
 it.
 
 The footer at the bottom of Server setup shows the installed version and what
-the updater last found, for example `v1.4.3 - up to date`. See
+the updater last found, for example `v1.4.4 - up to date`. See
 [Updates](#updates-automatic).
 
 ---
@@ -222,13 +222,12 @@ until they have joined; **Copy code** puts the code back on your clipboard.
 The joiner's window closes by itself once the level has been shared. The line
 under **LIVE** then shows the code and how many players are inside.
 
-**Replace mine copies only the host's objects** into the level you opened. It
-does not copy the background, ground, font or level settings, and it is not a
-file download — those stay as they were in your level. The host's **song** is
-the exception: it is applied when you join (and whenever the host changes it),
-so everyone builds and playtests to the same music. If the objects match but
-the other settings differ, a **Settings differ** warning appears after joining;
-match them by hand in **Level Settings**.
+**Replace mine copies the host's objects and level header** into the level you
+opened: its song, custom colours, background, ground, font, start settings and
+the rest of the Level Settings values. It is not a file download. The host's
+header is also applied when you join and whenever the host changes something,
+so both editors look, sound and play the same. The prompt asks about objects
+only, because those are the part **Replace mine** has to erase and rebuild.
 
 ### Private rooms and codes
 
@@ -248,12 +247,11 @@ Joining works from any level open in the editor. The join check compares
 objects only: if your editor does not hold exactly the same objects as the
 host's, one prompt offers **Leave** or **Replace mine**.
 
-**Replace mine copies only the host's objects** into the level you opened, not
-the background, ground, font or level settings, and not a file. It also
-**erases the objects in your copy**, so only use it on a level you do not need.
-If the objects match but the settings differ, the game shows a **Settings
-differ** warning after joining; the host's song is applied for you, the rest
-must be matched manually.
+**Replace mine copies the host's objects and level header** into the level you
+opened, not a file. It also **erases the objects in your copy**, so only use it
+on a level you do not need. The header (song, colours, background, fonts, start
+settings) is applied automatically on join, and again whenever the host changes
+it; there is no settings prompt any more.
 
 ---
 
@@ -331,8 +329,7 @@ serves when it starts.
 | *No session with that code* | Codes are 5 characters, letters and numbers. The relay may have restarted, which ends all rooms. |
 | *That session is full* | The room already has 8 players. |
 | *That room is locked* / *Wrong password* | Ask the host for the room password. The prompt reopens with the relay's reason. |
-| **Your level differs from the host's** | The objects in your open level do not match the host's. **Replace mine** copies only the host's objects into that level and erases its objects; background and the rest of the level settings stay yours, while the host's song is applied. |
-| **Settings differ** | The objects match, but your background or level settings do not. They are not synced; the host's song is applied automatically, match the rest in **Level Settings**. |
+| **Your level differs from the host's** | The objects in your open level do not match the host's. **Replace mine** copies the host's objects and level header into that level and erases its objects. |
 | Nothing happens when pressing **Test** | Wait a second; the relay can take a moment on a slow connection. |
 | The **LIVE** chip is missing | Check that Geode loaded (the Geode button in the main menu) and that both the mod and Geode are the versions above. |
 | Android says **not a valid Geode mod** | The file is probably still in **Download**, or Geode is older than 6.1.0. Copy the `.geode` into `/storage/emulated/0/Android/media/com.geode.launcher/game/geode/mods/` with a file manager, restart, and update Geode if needed. The Android file must be exactly **404,010 bytes**. |
@@ -423,11 +420,11 @@ session started come from the host's snapshot; new objects get
 `clientId << 32 | counter`, so two people can create objects at the same moment
 without colliding.
 
-The join snapshot also carries the host's song, background and level-header
-settings. The song is applied to the joiner (and every later song change is
-sent to everyone), because a level should sound the same for all of its
-builders. The other values are only used to warn when they differ: the level
-you open keeps its own background and settings.
+The join snapshot also carries the host's whole level header: song, custom
+colours (the same `kS38` setup the game saves), background, ground, font and
+every Level Settings value. It is applied on join and again whenever the host
+changes it, so both editors build, play and save the same level. Only the
+objects are compared by the join check; the header is taken as-is.
 
 The local editor is diffed a few times a second:
 
@@ -552,10 +549,11 @@ scripts/      pinned Android/Windows builds and the manifest generator
   editor layer it was made in, and remote objects are put in that layer, so the
   same object is in front for everyone. This is what makes two screenshots of
   one level match.
-- **The song is synced.** The host's song is applied when you join and whenever
-  the host changes it, including a different track. Background, ground, font
-  and the other level settings are not synced; a join warns when they differ,
-  and matching them is manual.
+- **The whole level header is synced.** The host's song, custom colours
+  (including the 24-channel palette), background, ground, font, start settings
+  and the rest of Level Settings are applied on join and on every change.
+  Colour channels only the host has are cleared, so the palettes match exactly
+  instead of merging.
 - Live *drag preview* is not drawn on other players' screens: they see the
   object snap to its new place once the edit settles.
 - Only one session at a time, and the relay has no persistence — restarting it

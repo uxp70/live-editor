@@ -1,3 +1,16 @@
+# v1.4.4
+
+- **Colours now match.** The level's custom colours lived in the header
+  (`kS38`), which was never sent, so two players opening the colour palette saw
+  different swatches. The whole colour setup is now shared on join and whenever
+  the host edits it, including the colour page; channels only the host has are
+  cleared so the palettes are identical rather than merged.
+- **The rest of the level header travels too.** Background, ground, font, song
+  offset, start position, game mode, speed and every other Level Settings value
+  are applied from the host, and changes made during a session are sent to the
+  room. The "Settings differ" warning is gone because there is nothing left to
+  match by hand.
+
 # v1.4.3
 
 - **The host's song now reaches everyone.** The level song is applied when you

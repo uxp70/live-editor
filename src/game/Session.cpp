@@ -39,60 +39,6 @@ std::string toUpper(std::string value) {
     return value;
 }
 
-std::string joinLabels(std::vector<std::string> const& labels) {
-    std::string result;
-    for (size_t i = 0; i < labels.size(); ++i) {
-        if (i > 0) result += (i + 1 == labels.size() ? " and " : ", ");
-        result += labels[i];
-    }
-    return result;
-}
-
-// A compact explanation of the settings the two copies do not share. The names
-// are user-facing: they mirror the Level Settings panel, not the GD field names.
-std::string describeSettingsDifference(proto::LevelSettings const& host, proto::LevelSettings const& local) {
-    std::vector<std::string> labels;
-    auto add = [&](bool differs, std::string label) {
-        if (differs) labels.push_back(std::move(label));
-    };
-
-    add(host.songId != local.songId || host.audioTrack != local.audioTrack, "song");
-    add(host.background != local.background, "background");
-    add(host.ground != local.ground || host.middleGround != local.middleGround || host.groundLine != local.groundLine, "ground");
-    add(host.font != local.font, "font");
-    add(host.startMode != local.startMode || host.startSpeed != local.startSpeed
-            || host.startMini != local.startMini || host.startDual != local.startDual
-            || host.startsWithStartPos != local.startsWithStartPos, "start settings");
-    add(host.twoPlayer != local.twoPlayer || host.platformer != local.platformer, "game mode");
-    add(host.mirror != local.mirror || host.rotate != local.rotate
-            || host.flipped != local.flipped || host.reverse != local.reverse, "orientation");
-    add(host.songOffset != local.songOffset || host.fadeIn != local.fadeIn
-            || host.fadeOut != local.fadeOut, "audio settings");
-    add(host.dontReset != local.dontReset || host.resetCamera != local.resetCamera
-            || host.disableStartPos != local.disableStartPos, "start-position settings");
-    add(host.allowMultiRotation != local.allowMultiRotation
-            || host.enablePlayerSqueeze != local.enablePlayerSqueeze
-            || host.fixGravityBug != local.fixGravityBug
-            || host.fixNegativeScale != local.fixNegativeScale
-            || host.fixRobotJump != local.fixRobotJump
-            || host.dynamicLevelHeight != local.dynamicLevelHeight
-            || host.sortGroups != local.sortGroups
-            || host.fixRadiusCollision != local.fixRadiusCollision
-            || host.enable22Changes != local.enable22Changes
-            || host.showEditorTime != local.showEditorTime
-            || host.showEditorTimeCopies != local.showEditorTimeCopies
-            || host.allowStaticRotate != local.allowStaticRotate
-            || host.reverseSync != local.reverseSync
-            || host.decreaseBoostSlide != local.decreaseBoostSlide
-            || host.enableImpulseFix != local.enableImpulseFix
-            || host.freeMode != local.freeMode
-            || host.noTimePenalty != local.noTimePenalty, "advanced settings");
-
-    if (labels.empty()) return {};
-    return "Joined, but these differ from the host: " + joinLabels(labels)
-         + ". The host's song was applied; match the rest in Level Settings if you want the same look.";
-}
-
 // The relay explains refusals in an `error` field; use it when there is one so
 // the player sees "Wrong password." instead of "HTTP 403".
 std::string relayError(web::WebResponse response, std::string fallback) {
@@ -225,7 +171,6 @@ void Session::fail(std::string message) {
     m_pendingMismatch = false;
     m_pendingObjects.clear();
     m_mismatchSummary.clear();
-    m_settingsWarning.clear();
     m_pendingHostSettingsKnown = false;
     log::warn("Live Editor: {}", m_error);
 }
@@ -265,7 +210,6 @@ void Session::stopRoom() {
     m_pendingMismatch = false;
     m_pendingObjects.clear();
     m_mismatchSummary.clear();
-    m_settingsWarning.clear();
     m_pendingHostSettingsKnown = false;
     m_outbox.clear();
     m_pendingAdds.clear();
@@ -492,11 +436,10 @@ void Session::maybeAdoptOnPromotion() {
     m_snapshotActive = false;
     m_pendingMismatch = false;
     m_mismatchSummary.clear();
-    m_settingsWarning.clear();
     m_pendingHostSettingsKnown = false;
     m_deferred.clear();
     m_needsResync = false;
-    m_sentSongKnown = false;
+    m_sentSettingsKnown = false;
     resetTracked();
     m_state = State::Active;
     m_status = "hosting";
@@ -733,6 +676,9 @@ void Session::handleEvent(proto::Event const& event) {
         case proto::EventType::Song:
             if (event.hasSong) applySong(event.songId, event.audioTrack);
             break;
+        case proto::EventType::Settings:
+            if (event.hasSettings) applySettings(event.settings);
+            break;
         case proto::EventType::Snapshot:
             onSnapshotChunk(event);
             break;
@@ -861,29 +807,19 @@ void Session::onSnapshotChunk(proto::Event const& event) {
 void Session::processPendingSnapshot() {
     if (!hasEditor()) {
         m_pendingObjects.clear();
-        m_settingsWarning.clear();
         return;
     }
-
-    m_settingsWarning.clear();
 
     std::vector<GameObject*> order;
     auto local = collectLocal(order);
     auto result = proto::reconcile(local, m_pendingObjects);
 
     if (result.ok) {
-        // The song is part of the level everyone is building, so it is taken
-        // from the host instead of only warned about - but only once the
-        // levels match, so answering the mismatch prompt with Leave gets the
-        // player their untouched level back.
-        if (m_pendingHostSettingsKnown) {
-            applySong(m_pendingHostSettings.songId, m_pendingHostSettings.audioTrack);
-            auto localSettings = localLevelSettings();
-            if (!(localSettings == m_pendingHostSettings)) {
-                m_settingsWarning = describeSettingsDifference(m_pendingHostSettings, localSettings);
-                log::info("Live Editor: join settings differ from the host's");
-            }
-        }
+        // The header (song, colours, background, start settings) is part of the
+        // level everyone is building, so it is taken from the host - but only
+        // once the levels match, so answering the mismatch prompt with Leave
+        // gets the player their untouched level back.
+        if (m_pendingHostSettingsKnown) applySettings(m_pendingHostSettings);
         adoptSnapshot(m_pendingObjects, order, local, result);
         return;
     }
@@ -949,10 +885,8 @@ void Session::acceptHostLevel() {
         return;
     }
 
-    // The host's level is about to become this one, so its song comes too.
-    if (m_pendingHostSettingsKnown) {
-        applySong(m_pendingHostSettings.songId, m_pendingHostSettings.audioTrack);
-    }
+    // The host's level is about to become this one, so its header comes too.
+    if (m_pendingHostSettingsKnown) applySettings(m_pendingHostSettings);
 
     // Take the captured level out first: recreating the objects runs editor
     // code that may deliver more events, and those must not append to it.
@@ -994,12 +928,6 @@ void Session::rejectHostLevel() {
     leave();
 }
 
-std::string Session::takeSettingsWarning() {
-    std::string warning = std::move(m_settingsWarning);
-    m_settingsWarning.clear();
-    return warning;
-}
-
 void Session::applySong(int songId, int audioTrack) {
     if (!m_level || !m_level->m_level) return;
 
@@ -1013,27 +941,105 @@ void Session::applySong(int songId, int audioTrack) {
     log::info("Live Editor: level song is now {} (track {})", songId, audioTrack);
 }
 
-void Session::broadcastSong() {
+void Session::applyColors(std::string const& colors) {
+    auto* settings = m_level ? m_level->m_levelSettings : nullptr;
+    if (!settings || !settings->m_effectManager) return;
+    auto* manager = settings->m_effectManager;
+
+    // A merge would keep colours only this player has, so the palettes would
+    // still differ. Clear every channel the host does not define first.
+    auto hostIds = proto::colorChannelIds(colors);
+    if (auto* actions = manager->getAllColorActions()) {
+        std::vector<int> extra;
+        extra.reserve(actions->count());
+        for (unsigned i = 0; i < actions->count(); ++i) {
+            auto* action = static_cast<ColorAction*>(actions->objectAtIndex(i));
+            if (action && std::find(hostIds.begin(), hostIds.end(), action->m_colorID) == hostIds.end()) {
+                extra.push_back(action->m_colorID);
+            }
+        }
+        for (int id : extra) manager->removeColorAction(id);
+    }
+    if (!colors.empty()) manager->setupFromString(colors);
+}
+
+void Session::applySettings(proto::LevelSettings const& host) {
+    if (!m_level || !m_level->m_levelSettings) return;
+    auto* settings = m_level->m_levelSettings;
+
+    bool previous = m_applying;
+    m_applying = true;
+
+    applySong(host.songId, host.audioTrack);
+
+    settings->m_backgroundIndex = host.background;
+    settings->m_groundIndex = host.ground;
+    settings->m_middleGroundIndex = host.middleGround;
+    settings->m_fontIndex = host.font;
+    settings->m_groundLineIndex = host.groundLine;
+    settings->m_songOffset = host.songOffset;
+    settings->m_startMode = host.startMode;
+    settings->m_startSpeed = static_cast<Speed>(host.startSpeed);
+    settings->m_startMini = host.startMini;
+    settings->m_startDual = host.startDual;
+    settings->m_twoPlayerMode = host.twoPlayer;
+    settings->m_platformerMode = host.platformer;
+    settings->m_mirrorMode = host.mirror;
+    settings->m_rotateGameplay = host.rotate;
+    settings->m_isFlipped = host.flipped;
+    settings->m_reverseGameplay = host.reverse;
+    settings->m_fadeIn = host.fadeIn;
+    settings->m_fadeOut = host.fadeOut;
+    settings->m_dontReset = host.dontReset;
+    settings->m_startsWithStartPos = host.startsWithStartPos;
+    settings->m_resetCamera = host.resetCamera;
+    settings->m_disableStartPos = host.disableStartPos;
+    settings->m_allowMultiRotation = host.allowMultiRotation;
+    settings->m_enablePlayerSqueeze = host.enablePlayerSqueeze;
+    settings->m_fixGravityBug = host.fixGravityBug;
+    settings->m_fixNegativeScale = host.fixNegativeScale;
+    settings->m_fixRobotJump = host.fixRobotJump;
+    settings->m_dynamicLevelHeight = host.dynamicLevelHeight;
+    settings->m_sortGroups = host.sortGroups;
+    settings->m_fixRadiusCollision = host.fixRadiusCollision;
+    settings->m_enable22Changes = host.enable22Changes;
+    settings->m_showEditorTime = host.showEditorTime;
+    settings->m_showEditorTimeCopies = host.showEditorTimeCopies;
+    settings->m_allowStaticRotate = host.allowStaticRotate;
+    settings->m_reverseSync = host.reverseSync;
+    settings->m_decreaseBoostSlide = host.decreaseBoostSlide;
+    settings->m_enableImpulseFix = host.enableImpulseFix;
+    settings->m_freeMode = host.freeMode;
+    settings->m_noTimePenalty = host.noTimePenalty;
+    settings->m_colorPage = host.colorPage;
+    applyColors(host.colors);
+
+    // This is the editor's own "Level Settings changed" callback: it rebuilds
+    // the background, ground and colour sprites from what was just applied.
+    m_level->levelSettingsUpdated();
+
+    m_applying = previous;
+    log::info("Live Editor: took the host's level header (song {}, {} colours)",
+              host.songId, proto::colorChannelIds(host.colors).size());
+}
+
+void Session::broadcastSettings() {
     if (!hasEditor() || !m_level->m_level) return;
 
-    auto* level = m_level->m_level;
-    const int songId = level->m_songID;
-    const int audioTrack = level->m_audioTrack;
+    auto settings = localLevelSettings();
 
     // The first look at the editor only records what everyone already has from
     // the join snapshot; it must not be sent back as a change.
-    if (!m_sentSongKnown) {
-        m_sentSongKnown = true;
-        m_sentSongId = songId;
-        m_sentAudioTrack = audioTrack;
+    if (!m_sentSettingsKnown) {
+        m_sentSettings = std::move(settings);
+        m_sentSettingsKnown = true;
         return;
     }
-    if (songId == m_sentSongId && audioTrack == m_sentAudioTrack) return;
+    if (settings == m_sentSettings) return;
 
-    m_sentSongId = songId;
-    m_sentAudioTrack = audioTrack;
-    enqueue(proto::makeSong(songId, audioTrack));
-    log::info("Live Editor: shared the host's song {} (track {})", songId, audioTrack);
+    m_sentSettings = std::move(settings);
+    enqueue(proto::makeSettings(m_sentSettings));
+    log::info("Live Editor: shared the host's level header");
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1078,7 +1084,11 @@ void Session::tick(float dt) {
     if (!hasEditor()) return;
 
     if (m_state == State::Active) {
-        if (isHost()) broadcastSong();
+        m_shareCooldown -= dt;
+        if (m_shareCooldown <= 0.f) {
+            m_shareCooldown = 0.5f;
+            if (isHost()) broadcastSettings();
+        }
 
         m_scanCooldown -= dt;
         if (m_scanCooldown <= 0.f) {
@@ -1449,6 +1459,10 @@ proto::LevelSettings Session::localLevelSettings() const {
     out.enableImpulseFix = settings->m_enableImpulseFix;
     out.freeMode = settings->m_freeMode;
     out.noTimePenalty = settings->m_noTimePenalty;
+    out.colorPage = settings->m_colorPage;
+    if (settings->m_effectManager) {
+        out.colors = settings->m_effectManager->getSaveString();
+    }
     return out;
 }
 
