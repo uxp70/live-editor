@@ -28,7 +28,7 @@ namespace liveedit::ui {
 
 namespace {
 
-constexpr char const* kCodeFilter = "ABCDEFGHIJKLMNOPQRSTUVWXYZ23456789";
+constexpr char const* kCodeFilter = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 constexpr char const* kOverlayID = "live-editor-overlay";
 constexpr char const* kWindowID = "live-editor-window";
 constexpr char const* kSetupID = "live-editor-setup";
@@ -320,6 +320,7 @@ public:
         refreshChip();
         refreshCursors();
         refreshMismatch();
+        refreshSettingsWarning();
     }
 
 private:
@@ -490,9 +491,9 @@ private:
             auto summary = m_session->mismatchSummary();
             createQuickPopup(
                 "Different levels",
-                summary + "\n\nYour editor and the host's level have different objects.\n"
-                          "Replace everything in your editor with the host's version? This erases "
-                          "the objects in your copy.",
+                summary + "\n\nJoin from any open level. Replace mine copies only the host's objects "
+                          "into this level - not the song, background or level settings - and erases "
+                          "your objects.",
                 "Leave",
                 "Replace mine",
                 [session](FLAlertLayer*, bool replace) {
@@ -508,6 +509,15 @@ private:
             );
         } else if (!pending) {
             m_mismatchShown = false;
+        }
+    }
+
+    void refreshSettingsWarning() {
+        if (!m_session || m_session->state() != Session::State::Active) return;
+        auto warning = m_session->takeSettingsWarning();
+        if (warning.empty()) return;
+        if (auto* alert = FLAlertLayer::create("Settings differ", warning, "OK")) {
+            alert->show();
         }
     }
 
@@ -744,7 +754,7 @@ private:
 
         auto* content = makeContent();
 
-        auto* caption = makeLabel("Your friends will see it in the room list.",
+        auto* caption = makeLabel("Friends see it in the room list.\nYou'll get a code to send them.",
                                   "chatFont.fnt", style::kBody, kMuted);
         if (caption) content->addChild(caption);
 
@@ -912,7 +922,7 @@ private:
             } else if (!m_session->roomsError().empty()) {
                 addNote(m_session->roomsError().c_str(), kRed);
             } else {
-                addNote("No rooms right now.\nHost one and it shows up here.", kMuted);
+                addNote("No rooms yet.\nPress New session, then send the code.", kMuted);
             }
             return;
         }
@@ -1039,9 +1049,9 @@ private:
         // Three short lines. Measured like everything else, so the guide can
         // never run into the address field on a device with wider metrics.
         auto* steps = makeLabel(
-            "1. On that PC, double-click \"Start Relay\".\n"
-            "2. It shows an address like 192.168.1.20:3004.\n"
-            "3. Everyone: press Paste below, then Test.",
+            "1. Host: double-click \"Start Relay\" on one PC.\n"
+            "2. Send the address it prints to friends; keep it open.\n"
+            "3. Everyone: Paste below - it tests for you.",
             "chatFont.fnt", style::kBody, kInk);
         if (steps) content->addChild(steps);
 
@@ -1107,7 +1117,7 @@ private:
             setStatus(m_session->roomsError().c_str(), kRed);
         } else {
             auto count = static_cast<int>(m_session->rooms().rooms.size());
-            setStatus(fmt::format("Relay reached - {} room(s) open.", count).c_str(), kGreen);
+            setStatus(fmt::format("Relay reached - {} room(s). Next: Host or Browse.", count).c_str(), kGreen);
             // A relay that just proved it works is the right moment to ask it
             // for a newer build (unless the player turned that off).
             update::checkForUpdates(true);
@@ -1330,6 +1340,11 @@ private:
                                    style::kHeadline, kMuted);
         if (subtitle) m_idle->addChild(subtitle);
 
+        // The one-time setup belongs in the window, not only in the README.
+        m_guide = makeLabel("First time? Press Server setup, then Paste.",
+                            "chatFont.fnt", style::kCaption, kMuted);
+        if (m_guide) m_idle->addChild(m_guide);
+
         auto* hostBtn = addButton(m_idle, "Host a session", style::kPrimary, [this](Button*) {
             HostPopup::open(m_session);
         });
@@ -1341,7 +1356,7 @@ private:
         m_rejoinBtn = addButton(m_idle, "Rejoin", style::kSecondary, [this](Button*) { doRejoin(); });
         if (m_rejoinBtn) m_rejoinBtn->setVisible(false);
 
-        m_codeInput = TextInput::create(240.f, "SESSION CODE");
+        m_codeInput = TextInput::create(240.f, "CODE FROM HOST");
         if (m_codeInput) {
             m_codeInput->setFilter(kCodeFilter);
             m_codeInput->setMaxCharCount(5);
@@ -1380,6 +1395,7 @@ private:
         // is measured, so nothing here is a guessed Y coordinate.
         Stack stack(100.f);
         stack.line(subtitle);
+        stack.line(m_guide);
         stack.line(hostBtn);
         stack.row({{m_browseBtn, -104.f}, {m_rejoinBtn, 104.f}});
         stack.row({{m_codeInput, -48.f}, {joinBtn, 100.f}});
@@ -1653,6 +1669,7 @@ private:
     cocos2d::CCLabelBMFont* m_membersLabel = nullptr;
     cocos2d::CCLabelBMFont* m_statusLabel = nullptr;
     cocos2d::CCLabelBMFont* m_info = nullptr;
+    cocos2d::CCLabelBMFont* m_guide = nullptr;
     cocos2d::CCLabelBMFont* m_relay = nullptr;
     geode::TextInput* m_codeInput = nullptr;
     geode::Button* m_rejoinBtn = nullptr;

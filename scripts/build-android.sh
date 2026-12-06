@@ -97,8 +97,10 @@ cp "$ROOT/server/server.js" "$ROOT/dist/live-editor-relay.js"
 # Double-click launchers and a plain-text guide, so someone who only downloaded
 # dist/ can set up a relay without reading a terminal command.
 cp "$ROOT/server/start-relay-windows.bat" "$ROOT/dist/Start Relay (Windows).bat"
+cp "$ROOT/server/relay-launcher.ps1" "$ROOT/dist/relay-launcher.ps1"
 cp "$ROOT/server/start-relay-mac.command" "$ROOT/dist/Start Relay (Mac).command"
-chmod +x "$ROOT/dist/Start Relay (Mac).command"
+cp "$ROOT/server/start-relay-linux.sh" "$ROOT/dist/Start Relay (Linux).sh"
+chmod +x "$ROOT/dist/Start Relay (Mac).command" "$ROOT/dist/Start Relay (Linux).sh"
 cp "$ROOT/START-HERE.txt" "$ROOT/dist/START-HERE.txt"
 
 # The relay serves this manifest, so every player's client updates itself from

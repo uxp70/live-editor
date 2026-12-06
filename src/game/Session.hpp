@@ -103,6 +103,10 @@ public:
     void acceptHostLevel();
     void rejectHostLevel();
 
+    // Set when a join succeeds but the host's song, background or level
+    // settings differ. The UI shows it once and takes it.
+    std::string takeSettingsWarning();
+
     // Presence ---------------------------------------------------------------
     std::vector<PeerCursor> cursors() const;
 
@@ -150,6 +154,7 @@ private:
     void sendSnapshotTo(int clientId);
     void onSnapshotChunk(proto::Event const& event);
     void processPendingSnapshot();
+    proto::LevelSettings localLevelSettings() const;
     void adoptSnapshot(std::vector<proto::SnapshotEntry> const& objects,
                        std::vector<GameObject*> const& order,
                        std::vector<std::string> const& data,
@@ -242,6 +247,9 @@ private:
     float m_snapshotClock = 0.f;
     bool m_pendingMismatch = false;
     std::string m_mismatchSummary;
+    std::string m_settingsWarning;
+    proto::LevelSettings m_pendingHostSettings;
+    bool m_pendingHostSettingsKnown = false;
     std::vector<proto::SnapshotEntry> m_pendingObjects;
     std::vector<proto::Event> m_deferred;
 

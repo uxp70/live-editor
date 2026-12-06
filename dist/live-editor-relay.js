@@ -6,6 +6,9 @@
  * A tiny, dependency-free HTTP relay for the Live Editor Geode mod. Players in
  * the same room exchange level edits through long-poll requests:
  *
+ *   GET  /                               -> the relay panel (browser UI)
+ *   GET  /api/status                     -> panel data: addresses, version, rooms
+ *   POST /api/stop                       -> stop the relay (this computer only)
  *   GET  /api/rooms                      -> list the rooms people are in
  *   POST /api/rooms                      -> create a room (optional title + password)
  *   POST /api/rooms/:code/join           -> join a room (password for locked rooms)
@@ -34,6 +37,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const nodePath = require('node:path');
+const { spawn } = require('node:child_process');
 
 const PORT = Number(process.env.PORT || 3004);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -464,6 +468,31 @@ const server = http.createServer((req, res) => {
         return;
     }
 
+    if ((req.method === 'GET' || req.method === 'HEAD') && (path === '/' || path === '/panel')) {
+        sendPanel(req, res);
+        return;
+    }
+
+    if (req.method === 'GET' && path === '/api/status') {
+        sendJson(res, 200, statusPayload(req));
+        return;
+    }
+
+    // Stopping is a local action: only the host's own browser may do it, so a
+    // player on the same Wi-Fi cannot shut the relay down from the panel URL.
+    if (req.method === 'POST' && path === '/api/stop') {
+        if (!isLoopback(req)) {
+            sendJson(res, 403, { ok: false, error: 'Only this computer can stop the relay.' });
+            return;
+        }
+        sendJson(res, 200, { ok: true });
+        console.log('');
+        console.log('  Relay stopped from the panel. Every room is closed.');
+        console.log('');
+        setTimeout(() => process.exit(0), 150).unref?.();
+        return;
+    }
+
     if (req.method === 'GET' && path === '/api/health') {
         sendJson(res, 200, {
             ok: true,
@@ -487,12 +516,7 @@ const server = http.createServer((req, res) => {
     if (req.method === 'GET' && path === '/api/rooms') {
         // Only rooms people are actually in: there is nothing to join in an
         // empty one. Locked rooms are listed too, without their password.
-        const list = [...rooms.values()]
-            .filter((room) => room.members.size > 0)
-            .sort((a, b) => b.members.size - a.members.size || b.lastActivity - a.lastActivity)
-            .slice(0, 50)
-            .map(publicRoom);
-        sendJson(res, 200, { ok: true, rooms: list });
+        sendJson(res, 200, { ok: true, rooms: panelRooms() });
         return;
     }
 
@@ -746,38 +770,470 @@ function lanAddresses() {
     return addresses;
 }
 
+/* ------------------------------------------------------------------------- */
+/* Panel                                                                      */
+/* ------------------------------------------------------------------------- */
+
+function isLoopback(req) {
+    const address = (req.socket && req.socket.remoteAddress) || '';
+    return address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1';
+}
+
+// Names that only exist inside the host's own network (or on its own machine).
+// Anything else in the Host header means the panel arrived through a tunnel or
+// a public host, which is exactly the address other players need.
+function isPrivateHost(host) {
+    let name = String(host || '').trim().toLowerCase();
+    if (!name) return false;
+    if (name.startsWith('[')) {
+        const end = name.indexOf(']');
+        name = end === -1 ? name : name.slice(1, end);
+    } else if (name.indexOf(':') === name.lastIndexOf(':')) {
+        name = name.split(':')[0];
+    }
+    if (!name) return false;
+    if (name === 'localhost' || name.endsWith('.localhost') || name.endsWith('.local')) return true;
+    if (/^(127\.|10\.|192\.168\.|169\.254\.)/.test(name)) return true;
+    const second = /^172\.(\d{1,3})\./.exec(name);
+    if (second && Number(second[1]) >= 16 && Number(second[1]) <= 31) return true;
+    return name.includes(':') && (name === '::1' || name.startsWith('fe80:') || /^f[cd]/.test(name));
+}
+
+// A tunnel or reverse proxy in front of the relay makes requests look local:
+// they come from 127.0.0.1, so the socket address alone must not be trusted.
+function isProxied(req) {
+    const headers = req.headers || {};
+    return Boolean(
+        headers['x-forwarded-for'] ||
+            headers['x-forwarded-host'] ||
+            headers['x-forwarded-proto'] ||
+            headers['x-real-ip'] ||
+            headers['cf-connecting-ip'] ||
+            headers.forwarded
+    );
+}
+
+function normalizeUrl(value) {
+    let url = String(value || '').trim();
+    if (!url) return '';
+    if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
+    return url.replace(/\/+$/, '');
+}
+
+// The address other players type into Server setup. PUBLIC_URL is a fixed
+// address (a named tunnel or a hosting platform); otherwise a public Host
+// header is used as-is, so simply opening the panel through a tunnel makes the
+// tunnel address the one the panel hands out; otherwise it stays on the LAN.
+function publicUrlFor(req) {
+    const fixed = normalizeUrl(process.env.PUBLIC_URL);
+    if (fixed) return fixed;
+    const headers = (req && req.headers) || {};
+    if (isPrivateHost(headers.host)) return '';
+    const proto = String(headers['x-forwarded-proto'] || (req.socket && req.socket.encrypted ? 'https' : 'http'))
+        .split(',')[0]
+        .trim() || 'http';
+    const host = String(headers['x-forwarded-host'] || headers.host || '').split(',')[0].trim();
+    return host ? `${proto}://${host}` : '';
+}
+
+function servedVersion() {
+    try {
+        const manifest = JSON.parse(fs.readFileSync(UPDATE_MANIFEST, 'utf8'));
+        return String(manifest.latest || '');
+    } catch {
+        return '';
+    }
+}
+
+function panelRooms() {
+    return [...rooms.values()]
+        .filter((room) => room.members.size > 0)
+        .sort((a, b) => b.members.size - a.members.size || b.lastActivity - a.lastActivity)
+        .slice(0, 50)
+        .map(publicRoom);
+}
+
+function statusPayload(req) {
+    const bound = server.address();
+    const port = bound ? bound.port : PORT;
+    const lan = lanAddresses()[0] || '';
+    const lanAddress = lan ? `${lan}:${port}` : '';
+    const publicUrl = publicUrlFor(req);
+    return {
+        ok: true,
+        service: 'live-editor-relay',
+        port,
+        addresses: lanAddresses(),
+        lanAddress,
+        publicUrl,
+        shareAddress: publicUrl || lanAddress,
+        loopback: `http://127.0.0.1:${port}`,
+        version: servedVersion(),
+        uptimeSeconds: Math.round(process.uptime()),
+        players: [...rooms.values()].reduce((sum, room) => sum + room.members.size, 0),
+        roomsList: panelRooms(),
+        canStop: isLoopback(req) && !isProxied(req) && isPrivateHost((req.headers || {}).host),
+    };
+}
+
+function sendPanel(req, res) {
+    const html = panelHtml();
+    res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Length': Buffer.byteLength(html),
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+    });
+    if (req.method === 'HEAD') {
+        res.end();
+        return;
+    }
+    res.end(html);
+}
+
+// Opening the panel is a convenience for the launchers: no desktop or no
+// browser just means the address stays in the console. NO_OPEN=1 turns it off
+// (tests and servers without a GUI use that).
+function openPanel(url) {
+    if (process.env.NO_OPEN) return;
+    const opener = process.platform === 'win32'
+        ? ['cmd', ['/c', 'start', '', url]]
+        : process.platform === 'darwin'
+            ? ['open', [url]]
+            : ['xdg-open', [url]];
+    try {
+        const child = spawn(opener[0], opener[1], { detached: true, stdio: 'ignore' });
+        child.on('error', () => {});
+        child.unref();
+    } catch {
+        // No browser here; the panel address is printed above.
+    }
+}
+
+function panelHtml() {
+    return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Live Editor relay</title>
+<style>
+  :root {
+    --bg: #0e1016;
+    --card: #171b24;
+    --card-2: #1d2230;
+    --line: #2c3344;
+    --text: #f5f8fd;
+    --muted: #aab5c9;
+    --green: #4ade80;
+    --blue: #6aa8ff;
+    --red: #ff8a80;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 17px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  main { max-width: 860px; margin: 0 auto; padding: 34px 20px 56px; }
+  .top { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .brand { font-size: 14px; letter-spacing: .18em; text-transform: uppercase; color: var(--muted); font-weight: 700; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 9px; font-size: 15px; font-weight: 600;
+    color: var(--green); background: rgba(74, 222, 128, .1);
+    border: 1px solid rgba(74, 222, 128, .35); padding: 6px 14px; border-radius: 999px;
+  }
+  .pill.stopped { color: var(--red); background: rgba(255, 138, 128, .1); border-color: rgba(255, 138, 128, .4); }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: currentColor; }
+  h1 { font-size: clamp(30px, 5vw, 42px); line-height: 1.15; margin: 22px 0 8px; letter-spacing: -.01em; }
+  .sub { margin: 0; color: var(--muted); font-size: 18px; max-width: 62ch; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 22px 24px; margin-top: 18px; }
+  h2 { font-size: 14px; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); margin: 0 0 14px; font-weight: 700; }
+  .addr-row { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+  code.addr {
+    font: 600 clamp(24px, 4.6vw, 36px)/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    letter-spacing: .01em; word-break: break-all;
+  }
+  .note { color: var(--muted); font-size: 15px; margin: 14px 0 0; }
+  button {
+    font: inherit; font-weight: 600; color: var(--text); background: var(--card-2);
+    border: 1px solid var(--line); border-radius: 10px; padding: 10px 18px; cursor: pointer;
+  }
+  button:hover:not(:disabled) { border-color: #3d465a; }
+  button.primary { background: var(--blue); border-color: var(--blue); color: #06101f; }
+  button.danger { color: var(--red); border-color: rgba(255, 138, 128, .45); background: transparent; }
+  button:disabled { opacity: .45; cursor: default; }
+  ol.steps { margin: 0; padding: 0; list-style: none; counter-reset: step; display: grid; gap: 14px; }
+  ol.steps li { counter-increment: step; display: grid; grid-template-columns: 32px 1fr; gap: 12px; align-items: start; }
+  ol.steps li::before {
+    content: counter(step); display: grid; place-items: center; width: 30px; height: 30px;
+    border-radius: 50%; background: var(--card-2); border: 1px solid var(--line);
+    font-size: 15px; font-weight: 700; color: var(--muted);
+  }
+  b { color: #fff; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .95em; }
+  ul.rooms { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+  ul.rooms li {
+    display: flex; align-items: center; justify-content: space-between; gap: 14px;
+    background: var(--card-2); border: 1px solid var(--line); border-radius: 12px;
+    padding: 12px 16px; flex-wrap: wrap;
+  }
+  .room-title { font-weight: 600; }
+  .room-meta { color: var(--muted); font-size: 15px; }
+  code.code { font-size: 19px; font-weight: 700; letter-spacing: .14em; color: var(--blue); }
+  .empty { color: var(--muted); display: block !important; }
+  .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+  .fact { background: var(--card-2); border: 1px solid var(--line); border-radius: 12px; padding: 12px 16px; }
+  .fact span { display: block; color: var(--muted); font-size: 14px; }
+  .fact strong { font-size: 19px; font-weight: 600; }
+  footer {
+    margin-top: 26px; display: flex; justify-content: space-between; align-items: center;
+    gap: 16px; flex-wrap: wrap; color: var(--muted); font-size: 15px;
+  }
+  a { color: var(--blue); }
+  .hidden { display: none !important; }
+  .warn { color: #ffd479; }
+  .ok { color: var(--green); }
+  .cmd {
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 10px;
+    background: #0d1119; border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px;
+  }
+  .cmd code { font-size: 15px; word-break: break-all; }
+</style>
+</head>
+<body>
+<main>
+  <div class="top">
+    <div class="brand">Live Editor</div>
+    <div class="pill" id="pill"><span class="dot"></span><span id="pill-text">Relay running</span></div>
+  </div>
+
+  <h1 id="headline">Your relay is running.</h1>
+  <p class="sub" id="subline">Give the address below to your friends. The relay keeps running while this tab is open or closed.</p>
+
+  <section class="card">
+    <h2>Address for your friends</h2>
+    <div class="addr-row">
+      <code class="addr" id="address">looking for your network…</code>
+      <button class="primary" id="copy" disabled>Copy address</button>
+    </div>
+          <p class="note" id="no-network" hidden>No network address was found. Connect this PC to Wi-Fi, then stop and start the relay again.</p>
+    <p class="note" id="addr-kind">Checking how this relay is reachable…</p>
+    <p class="note">In game: <b>LIVE</b> → <b>Server setup</b> → <b>Paste</b>. Everyone uses this same address, including you.</p>
+  </section>
+
+  <section class="card" id="internet">
+    <h2>Friends not on your Wi-Fi?</h2>
+    <p class="note" style="margin-top:0">A <code>192.168.x.x</code> address only reaches this home network. To build with people anywhere, put a free HTTPS tunnel in front of this relay. The relay and the mod do not change — only the address you share does.</p>
+    <ol class="steps">
+      <li><div><b>Install cloudflared once</b> — from <a href="https://developers.cloudflare.com/tunnel/downloads/" target="_blank" rel="noreferrer">Cloudflare's download page</a>. Windows: <code>winget install Cloudflare.cloudflared</code>. macOS: <code>brew install cloudflared</code>. No account or domain is needed.</div></li>
+      <li><div><b>Keep the relay running</b> and start the tunnel:
+        <div class="cmd"><code id="tunnel-cmd">cloudflared tunnel --url http://127.0.0.1:3004</code><button id="copy-cmd">Copy</button></div>
+      </div></li>
+      <li><div><b>Open the <code>https://…trycloudflare.com</code> address it prints</b> in this browser. This panel then puts that address at the top as the one everyone uses, ready to copy. It changes each time the tunnel restarts — for a permanent one, restart the relay with <code>PUBLIC_URL</code> set to your domain.</div></li>
+    </ol>
+    <p class="note">That link is public: anyone who has it can reach this relay, so share it only with the people you are building with.</p>
+  </section>
+
+  <section class="card">
+    <h2>How to play</h2>
+    <ol class="steps">
+      <li><div><b>Install the mod</b> — put the <code>.geode</code> file in the game's <code>geode/mods</code> folder, then restart Geometry Dash.</div></li>
+      <li><div><b>Connect once</b> — open a level in the editor, press <b>LIVE</b>, then <b>Server setup</b> → <b>Paste</b>. Green “Relay reached” means it works.</div></li>
+      <li><div><b>Build together</b> — you press <b>Host a session</b>. Your friends open any level and press <b>Browse rooms</b> → <b>Join</b>.</div></li>
+    </ol>
+  </section>
+
+  <section class="card">
+    <h2>Rooms right now</h2>
+    <ul class="rooms" id="rooms"><li class="empty">Looking…</li></ul>
+  </section>
+
+  <section class="card">
+    <h2>Relay details</h2>
+    <div class="grid2">
+      <div class="fact"><span>Mod version served</span><strong id="version">—</strong></div>
+      <div class="fact"><span>Port</span><strong id="port">—</strong></div>
+      <div class="fact"><span>Uptime</span><strong id="uptime">—</strong></div>
+      <div class="fact"><span>Players in rooms</span><strong id="players">—</strong></div>
+    </div>
+    <p class="note">Automatic updates are served from this folder — see <a href="/updates.json" target="_blank" rel="noreferrer">updates.json</a>. Keep the newest <code>.geode</code> files next to the relay.</p>
+  </section>
+
+  <footer>
+    <div>On this computer only: <code id="local-url">http://127.0.0.1:3004/</code></div>
+    <button class="danger" id="stop">Stop the relay</button>
+  </footer>
+</main>
+<script>
+(function () {
+  function el(id) { return document.getElementById(id); }
+  var currentAddress = '';
+
+  function flash(button) {
+    var label = button.textContent;
+    button.textContent = 'Copied';
+    setTimeout(function () { button.textContent = label; }, 1400);
+  }
+
+  function legacyCopy(value, done) {
+    var box = document.createElement('textarea');
+    box.value = value;
+    box.setAttribute('readonly', '');
+    box.style.position = 'fixed';
+    box.style.top = '-1000px';
+    document.body.appendChild(box);
+    box.select();
+    try { document.execCommand('copy'); done(); } catch (error) { /* nothing else to try */ }
+    document.body.removeChild(box);
+  }
+
+  function copy(value, button) {
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(value).then(function () { flash(button); }, function () {
+        legacyCopy(value, function () { flash(button); });
+      });
+      return;
+    }
+    legacyCopy(value, function () { flash(button); });
+  }
+
+  function uptime(seconds) {
+    if (seconds < 60) return seconds + ' s';
+    var minutes = Math.floor(seconds / 60);
+    if (minutes < 60) return minutes + ' min';
+    var hours = Math.floor(minutes / 60);
+    return hours + ' h ' + (minutes % 60) + ' min';
+  }
+
+  function showRooms(list) {
+    var box = el('rooms');
+    box.textContent = '';
+    if (!list.length) {
+      var empty = document.createElement('li');
+      empty.className = 'empty';
+      empty.textContent = 'No rooms yet. Open Geometry Dash, press LIVE, then Host a session.';
+      box.appendChild(empty);
+      return;
+    }
+    list.forEach(function (room) {
+      var row = document.createElement('li');
+      var left = document.createElement('div');
+      var title = document.createElement('div');
+      title.className = 'room-title';
+      title.textContent = room.title;
+      var meta = document.createElement('div');
+      meta.className = 'room-meta';
+      meta.textContent = room.players + ' of ' + room.max + ' players' + (room.locked ? ' · password' : ' · open');
+      left.appendChild(title);
+      left.appendChild(meta);
+      var code = document.createElement('code');
+      code.className = 'code';
+      code.textContent = room.code;
+      row.appendChild(left);
+      row.appendChild(code);
+      box.appendChild(row);
+    });
+  }
+
+  function refresh() {
+    fetch('/api/status', { cache: 'no-store' }).then(function (response) {
+      return response.json();
+    }).then(function (status) {
+      var share = status.shareAddress || '';
+      var isPublic = Boolean(status.publicUrl);
+      currentAddress = share;
+      el('address').textContent = share || 'No network address';
+      el('copy').disabled = !share;
+      el('no-network').hidden = Boolean(share);
+      el('addr-kind').textContent = isPublic
+        ? 'Works from anywhere, on any network — send it as-is.'
+        : 'Only works for friends on your Wi-Fi. For everyone else, follow the steps below.';
+      el('addr-kind').className = isPublic ? 'note ok' : 'note warn';
+      el('tunnel-cmd').textContent = 'cloudflared tunnel --url http://127.0.0.1:' + status.port;
+      el('internet').hidden = isPublic;
+      el('version').textContent = status.version ? status.version : 'none found';
+      el('port').textContent = status.port;
+      el('uptime').textContent = uptime(status.uptimeSeconds || 0);
+      el('players').textContent = String(status.players);
+      el('local-url').textContent = status.loopback + '/';
+      el('stop').classList.toggle('hidden', !status.canStop);
+      el('pill').classList.remove('stopped');
+      el('pill-text').textContent = 'Relay running';
+      showRooms(status.roomsList || []);
+    }).catch(function () {
+      el('pill').classList.add('stopped');
+      el('pill-text').textContent = 'Relay not answering';
+    });
+  }
+
+  el('copy').onclick = function () { copy(currentAddress, el('copy')); };
+
+  el('copy-cmd').onclick = function () { copy(el('tunnel-cmd').textContent, el('copy-cmd')); };
+
+  el('stop').onclick = function () {
+    var button = el('stop');
+    button.disabled = true;
+    button.textContent = 'Stopping…';
+    fetch('/api/stop', { method: 'POST' }).then(function (response) {
+      return response.json();
+    }).then(function (result) {
+      if (!result.ok) throw new Error(result.error || 'Could not stop the relay.');
+      el('pill').classList.add('stopped');
+      el('pill-text').textContent = 'Relay stopped';
+      el('headline').textContent = 'The relay is stopped.';
+      el('subline').textContent = 'Every room is closed. Double-click Start Relay to run it again.';
+      el('copy').disabled = true;
+      el('address').textContent = '—';
+      el('stop').classList.add('hidden');
+      showRooms([]);
+      el('rooms').firstChild.textContent = 'Rooms are closed.';
+    }).catch(function (error) {
+      button.disabled = false;
+      button.textContent = 'Stop the relay';
+      el('subline').textContent = error.message;
+    });
+  };
+
+  refresh();
+  setInterval(refresh, 3000);
+})();
+</script>
+</body>
+</html>`;
+}
+
 server.listen(PORT, HOST, () => {
     const actualPort = server.address().port;
     const addresses = lanAddresses();
     const lan = addresses[0];
-    const bar = '='.repeat(58);
+    const version = servedVersion();
+    const rule = '-'.repeat(64);
+    const panelHost = HOST === '0.0.0.0' || HOST === '::' ? '127.0.0.1' : HOST;
+    const panelUrl = `http://${panelHost}:${actualPort}/`;
 
     console.log('');
-    console.log(bar);
-    console.log('  Live Editor relay is running - keep this window open.');
-    console.log('');
+    console.log('  LIVE EDITOR RELAY');
+    const fixedPublicUrl = normalizeUrl(process.env.PUBLIC_URL);
+    console.log(`  ${rule}`);
     if (lan) {
-        console.log(`  Give your friends this address:   ${lan}:${actualPort}`);
-        console.log('');
+        console.log(`  On the same Wi-Fi     ${lan}:${actualPort}`);
     } else {
-        console.log('  No network address found. Connect to Wi-Fi and restart the relay.');
-        console.log('');
+        console.log('  On the same Wi-Fi     no network found - connect to Wi-Fi');
     }
-    console.log('  In game: LIVE > Server setup > Paste > Test.');
-    console.log(`  This PC only:  http://127.0.0.1:${actualPort}`);
-    console.log(`  Health check:  http://127.0.0.1:${actualPort}/api/health`);
-    if (fs.existsSync(UPDATE_MANIFEST)) {
-        let version = '';
-        try {
-            version = String(JSON.parse(fs.readFileSync(UPDATE_MANIFEST, 'utf8')).latest || '');
-        } catch {
-            version = '';
-        }
-        const label = version ? ` (v${version.replace(/^v/i, '')})` : '';
-        console.log(`  Mod updates:   http://127.0.0.1:${actualPort}/updates.json${label}`);
-    }
-    console.log(bar);
+    console.log(`  From anywhere         ${fixedPublicUrl || 'run a tunnel, or set PUBLIC_URL'}`);
+    console.log(`  Relay panel           ${panelUrl}`);
+    console.log(`  Mod updates           ${version ? 'v' + version.replace(/^v/i, '') + ' from this folder' : 'no updates.json here'}`);
+    console.log(`  ${rule}`);
+    console.log('  Leave this running while you play. Stop it from the panel.');
     console.log('');
+
+    // When started as the relay itself (the launchers do that), open the panel
+    // so the host never has to copy an address out of a terminal.
+    if (require.main === module) openPanel(panelUrl);
 });
 
 module.exports = { server, rooms };

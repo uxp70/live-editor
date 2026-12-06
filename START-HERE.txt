@@ -1,40 +1,60 @@
 LIVE EDITOR - START HERE
 ========================
 
-There are three kinds of file here:
+WHAT IS IN THIS FOLDER
+  buffy.live-editor-windows-x64.geode   the mod for Windows   (install this)
+  buffy.live-editor-android64.geode     the mod for Android   (install this)
+  Start Relay (Windows).bat             start the relay      (double-click)
+  Start Relay (Mac).command             start the relay      (double-click)
+  Start Relay (Linux).sh                start the relay      (run once)
+  live-editor-relay.js                  the relay itself     (the launchers run it)
 
-  buffy.live-editor-<platform>.geode   the mod        (install this)
-  live-editor-relay.js                 the server     (one person runs it)
-  Start Relay / start-relay-mac        launcher for it (double-click)
-
-IF YOU ARE HOSTING THE SESSION
-  1. Install Node.js LTS from https://nodejs.org - one time only,
-     nobody else needs it.
-  2. Double-click "Start Relay (Windows).bat" (or "Start Relay (Mac).command").
-     A window opens and shows one address, for example:
+START THE RELAY (one person - the host)
+  1. Install Node.js LTS from https://nodejs.org - one time only, and only for
+     the host. If it is missing, the launcher opens that page and says so.
+  2. Double-click "Start Relay". No terminal opens: your browser opens the
+     RELAY PANEL.
+  3. The panel shows the address to share, for example:
 
          192.168.1.20:3004
 
-     Leave that window open while you play.
-  3. Install the .geode, open a level in the editor, press the LIVE chip
-     (it finds a free corner), then Server setup.
-  4. Press Paste, then Test. "Relay reached" means it works.
-  5. Press Host a session, then send your friend the address from step 2.
+     Press "Copy address" and send it to your friends. Leave the relay running
+     while you play.
+  4. Stop it later with "Stop the relay" on the panel. Closing the tab does not
+     stop it; open http://127.0.0.1:3004/ again whenever you need the panel.
 
-IF YOU ARE JOINING
-  1. Install the .geode (nothing else to install).
-  2. Ask the host for the address.
-  3. Open the editor, press LIVE, then Server setup.
-  4. Press Paste (or type the address), then Test.
-  5. Press Browse rooms and tap the room that is yours.
+PLAY
+  1. Install the .geode for your platform: put it in the game's geode/mods
+     folder and restart Geometry Dash.
+  2. Open any level in the editor, press the LIVE chip, then Server setup.
+  3. Press Paste - it reads the address and tests it. "Relay reached" means it
+     works.
+  4. Host: press "Host a session", then send your friends the address.
+     Friends: press "Browse rooms" and tap the room, or type its code and Join.
+
+ANDROID
+  Copy the .geode with a file manager into
+  /storage/emulated/0/Android/media/com.geode.launcher/game/geode/mods/
+  and restart Geometry Dash. Do not use Geode's "Install from file" on a copy
+  left in Download - Android can block Geode from reading it and then reports
+  "not a valid Geode mod". Use Geode 6.1.0 or newer.
 
 UPDATES
   The mod updates itself from the relay. To publish a new version, replace the
   .geode files and updates.json in this folder with the new ones - everyone
-  connected to the relay picks it up and installs it for their next launch.
+  connected to the relay picks it up for their next launch.
 
-If the address starts with 192.168. it only works on the same Wi-Fi.
-For playing over the internet, the host needs to use a tunnel - see the
-"Playing over the internet" section of README.md.
+FRIENDS NOT ON YOUR WI-FI?
+  192.168.x.x only works on the same network. The relay panel has a card with
+  the full steps; in short:
+  1. Install cloudflared once (winget install Cloudflare.cloudflared, or
+     brew install cloudflared). No account needed.
+  2. Keep the relay running, then run
+       cloudflared tunnel --url http://127.0.0.1:3004
+  3. Open the https://....trycloudflare.com address it prints in your browser.
+     The panel now shows that https address at the top - copy that one.
+  Everyone pastes the https address into Server setup. It is public, so share
+  it only with the people you are playing with, and it changes each session.
+  For a permanent address, start the relay with PUBLIC_URL set to your domain.
 
-Full guide: README.md
+The relay panel, not a terminal, is where the relay is controlled.

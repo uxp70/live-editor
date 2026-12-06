@@ -57,6 +57,98 @@ Json baseMessage(std::string_view type) {
     return json;
 }
 
+Json levelSettingsToJson(LevelSettings const& s) {
+    Json json = Json::object();
+    json.set("song", s.songId);
+    json.set("track", s.audioTrack);
+    json.set("bg", s.background);
+    json.set("ground", s.ground);
+    json.set("mid", s.middleGround);
+    json.set("font", s.font);
+    json.set("line", s.groundLine);
+    json.set("offset", static_cast<double>(s.songOffset));
+    json.set("mode", s.startMode);
+    json.set("speed", s.startSpeed);
+    json.set("mini", s.startMini);
+    json.set("dual", s.startDual);
+    json.set("twoPlayer", s.twoPlayer);
+    json.set("platformer", s.platformer);
+    json.set("mirror", s.mirror);
+    json.set("rotate", s.rotate);
+    json.set("flipped", s.flipped);
+    json.set("reverse", s.reverse);
+    json.set("fadeIn", s.fadeIn);
+    json.set("fadeOut", s.fadeOut);
+    json.set("dontReset", s.dontReset);
+    json.set("startPos", s.startsWithStartPos);
+    json.set("resetCamera", s.resetCamera);
+    json.set("noStartPos", s.disableStartPos);
+    json.set("multiRotate", s.allowMultiRotation);
+    json.set("squeeze", s.enablePlayerSqueeze);
+    json.set("fixGravity", s.fixGravityBug);
+    json.set("fixScale", s.fixNegativeScale);
+    json.set("fixRobot", s.fixRobotJump);
+    json.set("dynamicHeight", s.dynamicLevelHeight);
+    json.set("sortGroups", s.sortGroups);
+    json.set("fixRadius", s.fixRadiusCollision);
+    json.set("changes22", s.enable22Changes);
+    json.set("editorTime", s.showEditorTime);
+    json.set("editorTimeCopies", s.showEditorTimeCopies);
+    json.set("staticRotate", s.allowStaticRotate);
+    json.set("reverseSync", s.reverseSync);
+    json.set("boostSlide", s.decreaseBoostSlide);
+    json.set("impulseFix", s.enableImpulseFix);
+    json.set("freeMode", s.freeMode);
+    json.set("noTimePenalty", s.noTimePenalty);
+    return json;
+}
+
+LevelSettings levelSettingsFromJson(Json const& json) {
+    LevelSettings s;
+    if (auto const* v = json.find("song")) s.songId = static_cast<int>(v->asInt());
+    if (auto const* v = json.find("track")) s.audioTrack = static_cast<int>(v->asInt());
+    if (auto const* v = json.find("bg")) s.background = static_cast<int>(v->asInt());
+    if (auto const* v = json.find("ground")) s.ground = static_cast<int>(v->asInt());
+    if (auto const* v = json.find("mid")) s.middleGround = static_cast<int>(v->asInt());
+    if (auto const* v = json.find("font")) s.font = static_cast<int>(v->asInt());
+    if (auto const* v = json.find("line")) s.groundLine = static_cast<int>(v->asInt());
+    if (auto const* v = json.find("offset")) s.songOffset = static_cast<float>(v->asNumber());
+    if (auto const* v = json.find("mode")) s.startMode = static_cast<int>(v->asInt());
+    if (auto const* v = json.find("speed")) s.startSpeed = static_cast<int>(v->asInt());
+    if (auto const* v = json.find("mini")) s.startMini = v->asBool();
+    if (auto const* v = json.find("dual")) s.startDual = v->asBool();
+    if (auto const* v = json.find("twoPlayer")) s.twoPlayer = v->asBool();
+    if (auto const* v = json.find("platformer")) s.platformer = v->asBool();
+    if (auto const* v = json.find("mirror")) s.mirror = v->asBool();
+    if (auto const* v = json.find("rotate")) s.rotate = v->asBool();
+    if (auto const* v = json.find("flipped")) s.flipped = v->asBool();
+    if (auto const* v = json.find("reverse")) s.reverse = v->asBool();
+    if (auto const* v = json.find("fadeIn")) s.fadeIn = v->asBool();
+    if (auto const* v = json.find("fadeOut")) s.fadeOut = v->asBool();
+    if (auto const* v = json.find("dontReset")) s.dontReset = v->asBool();
+    if (auto const* v = json.find("startPos")) s.startsWithStartPos = v->asBool();
+    if (auto const* v = json.find("resetCamera")) s.resetCamera = v->asBool();
+    if (auto const* v = json.find("noStartPos")) s.disableStartPos = v->asBool();
+    if (auto const* v = json.find("multiRotate")) s.allowMultiRotation = v->asBool();
+    if (auto const* v = json.find("squeeze")) s.enablePlayerSqueeze = v->asBool();
+    if (auto const* v = json.find("fixGravity")) s.fixGravityBug = v->asBool();
+    if (auto const* v = json.find("fixScale")) s.fixNegativeScale = v->asBool();
+    if (auto const* v = json.find("fixRobot")) s.fixRobotJump = v->asBool();
+    if (auto const* v = json.find("dynamicHeight")) s.dynamicLevelHeight = v->asBool();
+    if (auto const* v = json.find("sortGroups")) s.sortGroups = v->asBool();
+    if (auto const* v = json.find("fixRadius")) s.fixRadiusCollision = v->asBool();
+    if (auto const* v = json.find("changes22")) s.enable22Changes = v->asBool();
+    if (auto const* v = json.find("editorTime")) s.showEditorTime = v->asBool();
+    if (auto const* v = json.find("editorTimeCopies")) s.showEditorTimeCopies = v->asBool();
+    if (auto const* v = json.find("staticRotate")) s.allowStaticRotate = v->asBool();
+    if (auto const* v = json.find("reverseSync")) s.reverseSync = v->asBool();
+    if (auto const* v = json.find("boostSlide")) s.decreaseBoostSlide = v->asBool();
+    if (auto const* v = json.find("impulseFix")) s.enableImpulseFix = v->asBool();
+    if (auto const* v = json.find("freeMode")) s.freeMode = v->asBool();
+    if (auto const* v = json.find("noTimePenalty")) s.noTimePenalty = v->asBool();
+    return s;
+}
+
 }  // namespace
 
 Json makeHello() {
@@ -112,11 +204,13 @@ Json makeRemove(std::vector<ObjectId> const& ids) {
     return json;
 }
 
-Json makeSnapshot(int to, std::vector<SnapshotEntry> const& objects, int total, bool done) {
+Json makeSnapshot(int to, std::vector<SnapshotEntry> const& objects, int total, bool done,
+                  LevelSettings const& settings) {
     Json json = baseMessage("snapshot");
     json.set("to", to);
     json.set("total", total);
     json.set("done", done);
+    json.set("settings", levelSettingsToJson(settings));
     Json list = Json::array();
     for (auto const& object : objects) {
         list.push(objectToJson(object));
@@ -251,6 +345,12 @@ Event parseEvent(Json const& json) {
                 event.objects.reserve(objects->items().size());
                 for (auto const& entry : objects->items()) {
                     event.objects.push_back(objectFromJson(entry));
+                }
+            }
+            if (event.type == EventType::Snapshot) {
+                if (auto const* settings = json.find("settings"); settings && settings->isObject()) {
+                    event.settings = levelSettingsFromJson(*settings);
+                    event.hasSettings = true;
                 }
             }
             break;

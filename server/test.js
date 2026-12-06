@@ -8,6 +8,7 @@
  */
 
 const fs = require('node:fs');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 
@@ -79,6 +80,28 @@ async function api(path, options = {}) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// A request with headers the test chooses, for cases a browser cannot produce
+// (a tunnel's Host and forwarding headers).
+function rawGet(path, headers) {
+    return new Promise((resolve, reject) => {
+        const address = server.address();
+        const request = http.request(
+            { host: '127.0.0.1', port: address.port, path, headers },
+            (response) => {
+                let text = '';
+                response.on('data', (chunk) => { text += chunk; });
+                response.on('end', () => {
+                    let json = null;
+                    try { json = JSON.parse(text); } catch { json = null; }
+                    resolve({ status: response.statusCode, json });
+                });
+            }
+        );
+        request.on('error', reject);
+        request.end();
+    });
+}
+
 async function main() {
     await waitForListening(server);
 
@@ -86,6 +109,36 @@ async function main() {
     const health = await api('/api/health');
     checkEqual(health.status, 200, 'health status');
     checkEqual(health.json.service, 'live-editor-relay', 'health payload');
+
+    // Internet play ----------------------------------------------------------
+    const local = await api('/api/status');
+    checkEqual(local.json.publicUrl, '', 'a loopback panel has no public address');
+    checkEqual(local.json.shareAddress, local.json.lanAddress, 'without a tunnel the LAN address is the shared one');
+    checkEqual(local.json.canStop, true, 'the host can stop the relay from its own panel');
+
+    const tunneled = await rawGet('/api/status', {
+        Host: 'quiet-marble-otter.trycloudflare.com',
+        'X-Forwarded-Proto': 'https',
+    });
+    checkEqual(
+        tunneled.json.publicUrl,
+        'https://quiet-marble-otter.trycloudflare.com',
+        'a tunnel address becomes the public address'
+    );
+    checkEqual(
+        tunneled.json.shareAddress,
+        'https://quiet-marble-otter.trycloudflare.com',
+        'the tunnel address is the one handed out'
+    );
+    checkEqual(tunneled.json.canStop, false, 'a tunnel visitor cannot stop the relay');
+
+    const foreignHost = await rawGet('/api/status', { Host: 'relay.example.com' });
+    checkEqual(foreignHost.json.canStop, false, 'another hostname cannot stop the relay');
+
+    process.env.PUBLIC_URL = 'https://relay.example.com/';
+    const fixed = await api('/api/status');
+    checkEqual(fixed.json.shareAddress, 'https://relay.example.com', 'PUBLIC_URL sets the address to share');
+    delete process.env.PUBLIC_URL;
 
     // Create a room ----------------------------------------------------------
     const host = await api('/api/rooms', { method: 'POST', body: { name: 'Host' } });

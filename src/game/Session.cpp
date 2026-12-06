@@ -39,6 +39,60 @@ std::string toUpper(std::string value) {
     return value;
 }
 
+std::string joinLabels(std::vector<std::string> const& labels) {
+    std::string result;
+    for (size_t i = 0; i < labels.size(); ++i) {
+        if (i > 0) result += (i + 1 == labels.size() ? " and " : ", ");
+        result += labels[i];
+    }
+    return result;
+}
+
+// A compact explanation of the settings the two copies do not share. The names
+// are user-facing: they mirror the Level Settings panel, not the GD field names.
+std::string describeSettingsDifference(proto::LevelSettings const& host, proto::LevelSettings const& local) {
+    std::vector<std::string> labels;
+    auto add = [&](bool differs, std::string label) {
+        if (differs) labels.push_back(std::move(label));
+    };
+
+    add(host.songId != local.songId || host.audioTrack != local.audioTrack, "song");
+    add(host.background != local.background, "background");
+    add(host.ground != local.ground || host.middleGround != local.middleGround || host.groundLine != local.groundLine, "ground");
+    add(host.font != local.font, "font");
+    add(host.startMode != local.startMode || host.startSpeed != local.startSpeed
+            || host.startMini != local.startMini || host.startDual != local.startDual
+            || host.startsWithStartPos != local.startsWithStartPos, "start settings");
+    add(host.twoPlayer != local.twoPlayer || host.platformer != local.platformer, "game mode");
+    add(host.mirror != local.mirror || host.rotate != local.rotate
+            || host.flipped != local.flipped || host.reverse != local.reverse, "orientation");
+    add(host.songOffset != local.songOffset || host.fadeIn != local.fadeIn
+            || host.fadeOut != local.fadeOut, "audio settings");
+    add(host.dontReset != local.dontReset || host.resetCamera != local.resetCamera
+            || host.disableStartPos != local.disableStartPos, "start-position settings");
+    add(host.allowMultiRotation != local.allowMultiRotation
+            || host.enablePlayerSqueeze != local.enablePlayerSqueeze
+            || host.fixGravityBug != local.fixGravityBug
+            || host.fixNegativeScale != local.fixNegativeScale
+            || host.fixRobotJump != local.fixRobotJump
+            || host.dynamicLevelHeight != local.dynamicLevelHeight
+            || host.sortGroups != local.sortGroups
+            || host.fixRadiusCollision != local.fixRadiusCollision
+            || host.enable22Changes != local.enable22Changes
+            || host.showEditorTime != local.showEditorTime
+            || host.showEditorTimeCopies != local.showEditorTimeCopies
+            || host.allowStaticRotate != local.allowStaticRotate
+            || host.reverseSync != local.reverseSync
+            || host.decreaseBoostSlide != local.decreaseBoostSlide
+            || host.enableImpulseFix != local.enableImpulseFix
+            || host.freeMode != local.freeMode
+            || host.noTimePenalty != local.noTimePenalty, "advanced settings");
+
+    if (labels.empty()) return {};
+    return "Joined, but these differ from the host: " + joinLabels(labels)
+         + ". Only objects are synced - match them in Level Settings if you want the same look and music.";
+}
+
 // The relay explains refusals in an `error` field; use it when there is one so
 // the player sees "Wrong password." instead of "HTTP 403".
 std::string relayError(web::WebResponse response, std::string fallback) {
@@ -171,6 +225,8 @@ void Session::fail(std::string message) {
     m_pendingMismatch = false;
     m_pendingObjects.clear();
     m_mismatchSummary.clear();
+    m_settingsWarning.clear();
+    m_pendingHostSettingsKnown = false;
     log::warn("Live Editor: {}", m_error);
 }
 
@@ -209,6 +265,8 @@ void Session::stopRoom() {
     m_pendingMismatch = false;
     m_pendingObjects.clear();
     m_mismatchSummary.clear();
+    m_settingsWarning.clear();
+    m_pendingHostSettingsKnown = false;
     m_outbox.clear();
     m_pendingAdds.clear();
     m_pendingRemoves.clear();
@@ -434,6 +492,8 @@ void Session::maybeAdoptOnPromotion() {
     m_snapshotActive = false;
     m_pendingMismatch = false;
     m_mismatchSummary.clear();
+    m_settingsWarning.clear();
+    m_pendingHostSettingsKnown = false;
     m_deferred.clear();
     m_needsResync = false;
     resetTracked();
@@ -737,6 +797,8 @@ void Session::sendSnapshotTo(int clientId) {
     // Make sure objects created since the last scan are tracked first.
     scanObjects(false);
 
+    auto settings = localLevelSettings();
+
     std::vector<proto::SnapshotEntry> entries;
     entries.reserve(m_tracked.size());
     for (auto& [object, tracked] : m_tracked) {
@@ -751,7 +813,7 @@ void Session::sendSnapshotTo(int clientId) {
 
     const int total = static_cast<int>(entries.size());
     if (entries.empty()) {
-        enqueue(proto::makeSnapshot(clientId, {}, 0, true));
+        enqueue(proto::makeSnapshot(clientId, {}, 0, true, settings));
         log::info("Live Editor: sent an empty snapshot to client {}", clientId);
         return;
     }
@@ -759,7 +821,7 @@ void Session::sendSnapshotTo(int clientId) {
     for (size_t offset = 0; offset < entries.size(); offset += kSnapshotChunk) {
         size_t end = std::min(entries.size(), offset + kSnapshotChunk);
         std::vector<proto::SnapshotEntry> chunk(entries.begin() + static_cast<long>(offset), entries.begin() + static_cast<long>(end));
-        enqueue(proto::makeSnapshot(clientId, chunk, total, end == entries.size()));
+        enqueue(proto::makeSnapshot(clientId, chunk, total, end == entries.size(), settings));
     }
     log::info("Live Editor: sent {} objects to client {}", total, clientId);
 }
@@ -773,9 +835,14 @@ void Session::onSnapshotChunk(proto::Event const& event) {
     if (!m_snapshotActive) {
         // A snapshot always starts here: never append to a half-received one.
         m_pendingObjects.clear();
+        m_pendingHostSettingsKnown = false;
         m_snapshotActive = true;
     }
     m_snapshotClock = m_clock;
+    if (event.hasSettings) {
+        m_pendingHostSettings = event.settings;
+        m_pendingHostSettingsKnown = true;
+    }
 
     m_pendingObjects.insert(m_pendingObjects.end(), event.objects.begin(), event.objects.end());
     if (!event.snapshotDone) {
@@ -790,7 +857,17 @@ void Session::onSnapshotChunk(proto::Event const& event) {
 void Session::processPendingSnapshot() {
     if (!hasEditor()) {
         m_pendingObjects.clear();
+        m_settingsWarning.clear();
         return;
+    }
+
+    m_settingsWarning.clear();
+    if (m_pendingHostSettingsKnown) {
+        auto localSettings = localLevelSettings();
+        if (!(localSettings == m_pendingHostSettings)) {
+            m_settingsWarning = describeSettingsDifference(m_pendingHostSettings, localSettings);
+            log::info("Live Editor: join settings differ from the host's");
+        }
     }
 
     std::vector<GameObject*> order;
@@ -887,6 +964,12 @@ void Session::rejectHostLevel() {
     m_pendingObjects.clear();
     m_mismatchSummary.clear();
     leave();
+}
+
+std::string Session::takeSettingsWarning() {
+    std::string warning = std::move(m_settingsWarning);
+    m_settingsWarning.clear();
+    return warning;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1244,6 +1327,60 @@ void Session::flushChanges() {
         }
         m_pendingRemoves.clear();
     }
+}
+
+proto::LevelSettings Session::localLevelSettings() const {
+    proto::LevelSettings out;
+    if (!m_level) return out;
+
+    if (auto* level = m_level->m_level) {
+        out.songId = level->m_songID;
+        out.audioTrack = level->m_audioTrack;
+    }
+
+    auto* settings = m_level->m_levelSettings;
+    if (!settings) return out;
+
+    out.background = settings->m_backgroundIndex;
+    out.ground = settings->m_groundIndex;
+    out.middleGround = settings->m_middleGroundIndex;
+    out.font = settings->m_fontIndex;
+    out.groundLine = settings->m_groundLineIndex;
+    out.songOffset = settings->m_songOffset;
+    out.startMode = settings->m_startMode;
+    out.startSpeed = static_cast<int>(settings->m_startSpeed);
+    out.startMini = settings->m_startMini;
+    out.startDual = settings->m_startDual;
+    out.twoPlayer = settings->m_twoPlayerMode;
+    out.platformer = settings->m_platformerMode;
+    out.mirror = settings->m_mirrorMode;
+    out.rotate = settings->m_rotateGameplay;
+    out.flipped = settings->m_isFlipped;
+    out.reverse = settings->m_reverseGameplay;
+    out.fadeIn = settings->m_fadeIn;
+    out.fadeOut = settings->m_fadeOut;
+    out.dontReset = settings->m_dontReset;
+    out.startsWithStartPos = settings->m_startsWithStartPos;
+    out.resetCamera = settings->m_resetCamera;
+    out.disableStartPos = settings->m_disableStartPos;
+    out.allowMultiRotation = settings->m_allowMultiRotation;
+    out.enablePlayerSqueeze = settings->m_enablePlayerSqueeze;
+    out.fixGravityBug = settings->m_fixGravityBug;
+    out.fixNegativeScale = settings->m_fixNegativeScale;
+    out.fixRobotJump = settings->m_fixRobotJump;
+    out.dynamicLevelHeight = settings->m_dynamicLevelHeight;
+    out.sortGroups = settings->m_sortGroups;
+    out.fixRadiusCollision = settings->m_fixRadiusCollision;
+    out.enable22Changes = settings->m_enable22Changes;
+    out.showEditorTime = settings->m_showEditorTime;
+    out.showEditorTimeCopies = settings->m_showEditorTimeCopies;
+    out.allowStaticRotate = settings->m_allowStaticRotate;
+    out.reverseSync = settings->m_reverseSync;
+    out.decreaseBoostSlide = settings->m_decreaseBoostSlide;
+    out.enableImpulseFix = settings->m_enableImpulseFix;
+    out.freeMode = settings->m_freeMode;
+    out.noTimePenalty = settings->m_noTimePenalty;
+    return out;
 }
 
 std::vector<std::string> Session::collectLocal(std::vector<GameObject*>& order) const {

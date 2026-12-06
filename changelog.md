@@ -1,3 +1,25 @@
+# v1.4.2
+
+- **Join from any level.** The README and the "Different levels" prompt now say
+  that joining works from any level open in the editor, and that **Replace
+  mine** copies only the host's objects - not the song, background, ground,
+  font or level settings.
+- **No more silent settings mismatches.** The join snapshot carries the host's
+  song/background/level-header settings, and after joining the game warns when
+  yours differ. Matching them stays manual.
+
+# v1.4.1
+
+- **A clearer start.** The README now walks through the four steps (one player
+  starts the relay, everyone installs the mod, everyone connects once, the host
+  creates a room) and then explains every in-game panel button by button.
+- **The mod explains itself.** The LIVE window shows the one-time setup line,
+  Server setup spells out the host/friend steps and says what to do after a
+  successful test, New session says you will get a code to share, an empty room
+  list points at New session, and the code box is labelled **CODE FROM HOST**.
+- The code box now accepts exactly the relay's alphabet, so a typed code can
+  only contain characters the relay actually issues.
+
 # v1.4.0
 
 - **The mod updates itself.** The relay folder now also serves

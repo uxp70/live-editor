@@ -171,6 +171,58 @@ static void testProtocolRoundTrip() {
 
     auto hello = parseEvent(makeHello());
     CHECK(hello.type == EventType::Hello);
+
+    LevelSettings settings;
+    settings.songId = 123456;
+    settings.audioTrack = 2;
+    settings.background = 4;
+    settings.ground = 5;
+    settings.middleGround = 6;
+    settings.font = 7;
+    settings.groundLine = 2;
+    settings.songOffset = 1.25f;
+    settings.startMode = 3;
+    settings.startSpeed = 4;
+    settings.startMini = true;
+    settings.startDual = true;
+    settings.twoPlayer = true;
+    settings.platformer = true;
+    settings.mirror = true;
+    settings.rotate = true;
+    settings.flipped = true;
+    settings.reverse = true;
+    settings.fadeIn = true;
+    settings.fadeOut = true;
+    settings.dontReset = true;
+    settings.startsWithStartPos = true;
+    settings.resetCamera = true;
+    settings.disableStartPos = true;
+    settings.allowMultiRotation = true;
+    settings.enablePlayerSqueeze = true;
+    settings.fixGravityBug = true;
+    settings.fixNegativeScale = true;
+    settings.fixRobotJump = true;
+    settings.dynamicLevelHeight = true;
+    settings.sortGroups = true;
+    settings.fixRadiusCollision = true;
+    settings.enable22Changes = true;
+    settings.showEditorTime = true;
+    settings.showEditorTimeCopies = true;
+    settings.allowStaticRotate = true;
+    settings.reverseSync = true;
+    settings.decreaseBoostSlide = true;
+    settings.enableImpulseFix = true;
+    settings.freeMode = true;
+    settings.noTimePenalty = true;
+    auto snapshotEvent = parseEvent(makeSnapshot(7, objects, 2, true, settings));
+    CHECK(snapshotEvent.type == EventType::Snapshot);
+    CHECK(snapshotEvent.hasSettings);
+    CHECK(snapshotEvent.settings == settings);
+    CHECK_EQ(snapshotEvent.settings.songId, 123456);
+    CHECK_EQ(snapshotEvent.settings.background, 4);
+    CHECK_EQ(snapshotEvent.settings.songOffset, 1.25f);
+    CHECK_EQ(snapshotEvent.objects.size(), size_t(2));
+    CHECK(snapshotEvent.snapshotDone);
 }
 
 static void testProtocolCorruptInput() {

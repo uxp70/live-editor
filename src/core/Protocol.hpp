@@ -25,6 +25,55 @@ struct SnapshotEntry {
     int layer = 0;
 };
 
+// The level-header values that are not objects. They travel with the join
+// snapshot only so the joiner can warn when its copy will look or sound
+// different; they are never applied by "Replace mine".
+struct LevelSettings {
+    int songId = 0;
+    int audioTrack = 0;
+    int background = 0;
+    int ground = 0;
+    int middleGround = 0;
+    int font = 0;
+    int groundLine = 0;
+    float songOffset = 0.f;
+    int startMode = 0;
+    int startSpeed = 0;
+    bool startMini = false;
+    bool startDual = false;
+    bool twoPlayer = false;
+    bool platformer = false;
+    bool mirror = false;
+    bool rotate = false;
+    bool flipped = false;
+    bool reverse = false;
+    bool fadeIn = false;
+    bool fadeOut = false;
+    bool dontReset = false;
+    bool startsWithStartPos = false;
+    bool resetCamera = false;
+    bool disableStartPos = false;
+    bool allowMultiRotation = false;
+    bool enablePlayerSqueeze = false;
+    bool fixGravityBug = false;
+    bool fixNegativeScale = false;
+    bool fixRobotJump = false;
+    bool dynamicLevelHeight = false;
+    bool sortGroups = false;
+    bool fixRadiusCollision = false;
+    bool enable22Changes = false;
+    bool showEditorTime = false;
+    bool showEditorTimeCopies = false;
+    bool allowStaticRotate = false;
+    bool reverseSync = false;
+    bool decreaseBoostSlide = false;
+    bool enableImpulseFix = false;
+    bool freeMode = false;
+    bool noTimePenalty = false;
+
+    bool operator==(LevelSettings const&) const = default;
+};
+
 struct Transform {
     ObjectId id = kInvalidId;
     double x = 0.0;
@@ -70,6 +119,9 @@ struct Event {
     // Snapshots are chunked; `done` marks the final chunk.
     bool snapshotDone = true;
     int snapshotTotal = 0;
+    // Present on join snapshots from v1.4.2 onward.
+    LevelSettings settings;
+    bool hasSettings = false;
     // host-change: the new host's client id
     int host = 0;
 };
@@ -82,7 +134,8 @@ Json makeAdd(std::vector<SnapshotEntry> const& objects);
 Json makeMove(Transform const& transform);
 Json makeReplace(SnapshotEntry const& object);
 Json makeRemove(std::vector<ObjectId> const& ids);
-Json makeSnapshot(int to, std::vector<SnapshotEntry> const& objects, int total, bool done);
+Json makeSnapshot(int to, std::vector<SnapshotEntry> const& objects, int total, bool done,
+                  LevelSettings const& settings);
 
 // Room creation / join bodies. An empty title or password is simply left out,
 // so the relay keeps the room unnamed or open.

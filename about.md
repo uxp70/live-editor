@@ -3,8 +3,8 @@
 Build levels **together**, at the same time, in the Geometry Dash level editor.
 
 One player runs a tiny relay server (the `server/` folder) and the others use
-its address. Then everyone opens the same level, presses **LIVE**, and joins the
-same room. Objects you place, move, rotate, scale or delete show up on
+its address. Then everyone opens any level in the editor, presses **LIVE**, and
+joins the same room. Objects you place, move, rotate, scale or delete show up on
 everyone's screen, with small coloured cursors for each player.
 
 ## Setup in three steps
@@ -14,8 +14,8 @@ everyone's screen, with small coloured cursors for each player.
    shows one address, like `192.168.1.20:3004`. Nobody else needs Node.js.
 2. **Everyone** — open a level in the editor, press the **LIVE** chip (it sits
    in a free corner, away from the editor's buttons), then **Server setup**.
-   Press **Paste** (or type the address), then **Test**. Green *Relay reached*
-   means it works.
+   Press **Paste** (it tests the address for you), or type it and press
+   **Test**. Green *Relay reached* means it works.
 3. **Build** — press **Host a session** (optionally with a room name and
    password), then the others press **Browse rooms → Join** or type the
    5-character code.
@@ -42,9 +42,11 @@ in the settings turns that off.
 
 ## Notes
 
-- Both players should be on the **same copy of the level**. If it differs, one
-  prompt offers to replace your editor contents with the host's version. That
-  erases your copy, so use it on a level you don't mind losing.
+- Joining works from any level open in the editor. The check compares objects:
+  if yours differ, one prompt offers **Replace mine**, which copies the host's
+  objects into your level and erases its objects. It does not copy the song,
+  background, ground, font or level settings - those stay yours - and a
+  **Settings differ** warning appears after joining when they do not match.
 - Object *moves*, *creations*, *deletions* and (with deep sync on) property
   edits such as triggers, colours and groups are synchronised.
 - Undo history is local: undoing your own action syncs the resulting change to
