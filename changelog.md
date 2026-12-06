@@ -1,3 +1,25 @@
+# v1.4.8
+
+- **Everything the editor saves now travels.** Checked against RobTop's official
+  Editor Guide (GDEditor.pdf), the level file holds a few values that are not
+  objects and were never shared: **Spawn Group** with its target order and
+  channel, the **Guideline Creator's** timing lines, the level's lists of
+  **custom song and SFX IDs** (which decide what the game downloads for Song and
+  SFX Triggers), and the remaining saved Level Settings values (the legacy
+  flags and the next-free-ID counter). They now travel with the header, so the
+  guideline lines are drawn for everyone and two copies saved from one session
+  carry the same level data.
+- **What the guide covers and was already shared:** objects go over with their
+  full save string - group IDs, Z layer and Z order, order/channel, both editor
+  layers (EL and EL2), Extra/Extra2 options, colour channel assignments, HSV,
+  blending and opacity - and the header carries game type, speed, mode,
+  mini/dual/2-player, flip/reverse, BG/G/MG/font/line, song, start offset, fades,
+  Don't Reset, the kS38 colours and every fixed Level Settings toggle.
+- **Kept local on purpose:** level name and description, locked editor layers,
+  saved camera positions and the editor view toggles (hitboxes, preview modes,
+  grid, ignore damage). They are per-player and change neither the saved level
+  content nor how it looks or plays.
+
 # v1.4.7
 
 - **Both players hear the same song.** A song change used to send only the new

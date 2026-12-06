@@ -74,6 +74,25 @@ struct LevelSettings {
     std::string colors;
     // kS39: the colour page shown in the colour window.
     int colorPage = 0;
+    // kA36: Level Settings > Spawn Group.
+    int spawnGroup = 0;
+    // kA19 / kA26: the target order and channel of that spawn point.
+    int targetOrder = 0;
+    int targetChannel = 0;
+    // kA14: the guideline timing string made by the Guideline Creator. It is
+    // saved with the level, so both editors must draw and save the same lines.
+    std::string guidelines;
+    // The remaining saved Level Settings values. The game writes them under
+    // these property keys and has no UI for them, but a level saved here should
+    // carry them exactly like the creator's copy.
+    bool settingA23 = false;
+    bool settingA24 = false;
+    int settingA44 = 0;
+    int nextFreeID = 0;
+    // GJGameLevel's own lists of the custom songs and SFX IDs the level uses.
+    // The game stores them with the level so it can download and play them.
+    std::string songIDs;
+    std::string sfxIDs;
 
     bool operator==(LevelSettings const&) const = default;
 };
@@ -148,6 +167,12 @@ Json makeSettings(LevelSettings const& settings);
 // The channel ids (``6_<id>_``) in a kS38 colour setup. Used to clear colours
 // the host does not have, so both palettes are identical, not just merged.
 std::vector<int> colorChannelIds(std::string_view colors);
+
+// Unions two comma-separated id lists (the level's custom song and SFX lists)
+// and writes them back sorted and without repeats. Both players end up with the
+// same string whichever order they added or received the ids in, and no id is
+// dropped when two players add a trigger at the same moment.
+std::string mergeIdLists(std::string_view first, std::string_view second = {});
 Json makeAdd(std::vector<SnapshotEntry> const& objects);
 Json makeMove(Transform const& transform);
 Json makeReplace(SnapshotEntry const& object);

@@ -434,12 +434,13 @@ session started come from the host's snapshot; new objects get
 without colliding.
 
 The join snapshot also carries the room's whole level header: song, custom
-colours (the same `kS38` setup the game saves), background, ground, font and
-every Level Settings value. It is applied on join and again whenever any player
-changes it, so both editors build, play and save the same level. When the song
-changes, the editor is told to play the new track instead of leaving the old
-one running. Only the objects are compared by the join check; the header is
-taken as-is.
+colours (the same `kS38` setup the game saves), background, ground, font, every
+Level Settings value, Spawn Group and its target order/channel, the lines made
+by the Guideline Creator, and the level's lists of custom song and SFX IDs. It
+is applied on join and again whenever any player changes it, so both editors
+build, play and save the same level. When the song changes, the editor is told
+to play the new track instead of leaving the old one running. Only the objects
+are compared by the join check; the header is taken as-is.
 
 The local editor is diffed a few times a second:
 
@@ -564,6 +565,13 @@ scripts/      pinned Android/Windows builds and the manifest generator
   editor layer it was made in, and remote objects are put in that layer, so the
   same object is in front for everyone. This is what makes two screenshots of
   one level match.
+- **Everything the editor saves is synced.** Objects travel with their full
+  save string, so group IDs, Z layer and Z order, order/channel, both editor
+  layers (EL and EL2), Extra/Extra2 options, colour channel assignments, HSV,
+  blending and opacity match. The header adds Spawn Group with its target
+  order/channel, the Guideline Creator's timing lines, the level's custom song
+  and SFX ID lists, and the remaining saved Level Settings values, so copies
+  saved from the same session carry the same level data.
 - **The whole level header is synced.** The song, custom colours (including the
   24-channel palette), background, ground, font, start settings and the rest of
   Level Settings are applied on join and on every change, from whichever player
@@ -573,6 +581,10 @@ scripts/      pinned Android/Windows builds and the manifest generator
   so instead of silently playing the old track.
   Colour channels only the room does not have are cleared, so the palettes
   match exactly instead of merging, and the level redraws its colours at once.
+- Level name and description, locked editor layers, saved camera positions and
+  the editor view toggles (hitboxes, preview modes, grid, ignore damage) stay
+  local to each player: they change neither the saved level content nor how it
+  looks or plays.
 - Live *drag preview* is not drawn on other players' screens: they see the
   object snap to its new place once the edit settles.
 - Only one session at a time, and the relay has no persistence — restarting it

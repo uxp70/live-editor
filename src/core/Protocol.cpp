@@ -1,7 +1,9 @@
 #include "Protocol.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <map>
+#include <set>
 #include <unordered_map>
 
 namespace liveedit::proto {
@@ -104,6 +106,16 @@ Json levelSettingsToJson(LevelSettings const& s) {
     json.set("noTimePenalty", s.noTimePenalty);
     json.set("colors", s.colors);
     json.set("colorPage", s.colorPage);
+    json.set("spawnGroup", s.spawnGroup);
+    json.set("targetOrder", s.targetOrder);
+    json.set("targetChannel", s.targetChannel);
+    json.set("guidelines", s.guidelines);
+    json.set("kA23", s.settingA23);
+    json.set("kA24", s.settingA24);
+    json.set("kA44", s.settingA44);
+    json.set("nextFreeID", s.nextFreeID);
+    json.set("songIDs", s.songIDs);
+    json.set("sfxIDs", s.sfxIDs);
     return json;
 }
 
@@ -152,6 +164,16 @@ LevelSettings levelSettingsFromJson(Json const& json) {
     if (auto const* v = json.find("noTimePenalty")) s.noTimePenalty = v->asBool();
     if (auto const* v = json.find("colors")) s.colors = v->asString();
     if (auto const* v = json.find("colorPage")) s.colorPage = static_cast<int>(v->asInt());
+    if (auto const* v = json.find("spawnGroup")) s.spawnGroup = static_cast<int>(v->asInt());
+    if (auto const* v = json.find("targetOrder")) s.targetOrder = static_cast<int>(v->asInt());
+    if (auto const* v = json.find("targetChannel")) s.targetChannel = static_cast<int>(v->asInt());
+    if (auto const* v = json.find("guidelines")) s.guidelines = v->asString();
+    if (auto const* v = json.find("kA23")) s.settingA23 = v->asBool();
+    if (auto const* v = json.find("kA24")) s.settingA24 = v->asBool();
+    if (auto const* v = json.find("kA44")) s.settingA44 = static_cast<int>(v->asInt());
+    if (auto const* v = json.find("nextFreeID")) s.nextFreeID = static_cast<int>(v->asInt());
+    if (auto const* v = json.find("songIDs")) s.songIDs = v->asString();
+    if (auto const* v = json.find("sfxIDs")) s.sfxIDs = v->asString();
     return s;
 }
 
@@ -205,6 +227,37 @@ std::vector<int> colorChannelIds(std::string_view colors) {
         start = end + 1;
     }
     return ids;
+}
+
+std::string mergeIdLists(std::string_view first, std::string_view second) {
+    std::set<long long> ids;
+    auto take = [&ids](std::string_view list) {
+        size_t start = 0;
+        while (start < list.size()) {
+            size_t end = list.find(',', start);
+            if (end == std::string_view::npos) end = list.size();
+            auto token = list.substr(start, end - start);
+            while (!token.empty() && (token.front() == ' ' || token.front() == '\t')) token.remove_prefix(1);
+            while (!token.empty() && (token.back() == ' ' || token.back() == '\t')) token.remove_suffix(1);
+            if (!token.empty()) {
+                std::string text(token);
+                char* stop = nullptr;
+                long long value = std::strtoll(text.c_str(), &stop, 10);
+                // Only whole numbers are ids; anything else was never a list.
+                if (stop && *stop == '\0') ids.insert(value);
+            }
+            start = end + 1;
+        }
+    };
+    take(first);
+    take(second);
+
+    std::string out;
+    for (auto id : ids) {
+        if (!out.empty()) out.push_back(',');
+        out += std::to_string(id);
+    }
+    return out;
 }
 
 Json makeAdd(std::vector<SnapshotEntry> const& objects) {

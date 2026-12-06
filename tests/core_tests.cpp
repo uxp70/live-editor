@@ -222,6 +222,16 @@ static void testProtocolRoundTrip() {
     settings.noTimePenalty = true;
     settings.colors = "1_255_2_0_3_0_6_1_18_0_8_1|1_12_2_34_3_56_6_1000_7_0.5_15_1_|";
     settings.colorPage = 2;
+    settings.spawnGroup = 12;
+    settings.targetOrder = 3;
+    settings.targetChannel = 4;
+    settings.guidelines = "0.5,1.25,2.5,";
+    settings.settingA23 = true;
+    settings.settingA24 = true;
+    settings.settingA44 = 9;
+    settings.nextFreeID = 41;
+    settings.songIDs = "123,456";
+    settings.sfxIDs = "7,8";
     auto snapshotEvent = parseEvent(makeSnapshot(7, objects, 2, true, settings));
     CHECK(snapshotEvent.type == EventType::Snapshot);
     CHECK(snapshotEvent.hasSettings);
@@ -231,6 +241,23 @@ static void testProtocolRoundTrip() {
     CHECK_EQ(snapshotEvent.settings.songOffset, 1.25f);
     CHECK_EQ(snapshotEvent.settings.colors, settings.colors);
     CHECK_EQ(snapshotEvent.settings.colorPage, 2);
+    CHECK_EQ(snapshotEvent.settings.spawnGroup, 12);
+    CHECK_EQ(snapshotEvent.settings.targetOrder, 3);
+    CHECK_EQ(snapshotEvent.settings.targetChannel, 4);
+    CHECK_EQ(snapshotEvent.settings.guidelines, settings.guidelines);
+    CHECK_EQ(snapshotEvent.settings.settingA44, 9);
+    CHECK_EQ(snapshotEvent.settings.nextFreeID, 41);
+    CHECK_EQ(snapshotEvent.settings.songIDs, settings.songIDs);
+    CHECK_EQ(snapshotEvent.settings.sfxIDs, settings.sfxIDs);
+
+    // The level's song and SFX id lists are sets: both players must end up with
+    // the same sorted, de-duplicated string whichever order they arrive in.
+    CHECK_EQ(mergeIdLists("123,456", "456,7"), "7,123,456");
+    CHECK_EQ(mergeIdLists("456,123", ""), "123,456");
+    CHECK_EQ(mergeIdLists("10", "2"), "2,10");
+    CHECK_EQ(mergeIdLists("", ""), "");
+    CHECK_EQ(mergeIdLists(" 5 , 5,7 ", ""), "5,7");
+    CHECK_EQ(mergeIdLists("abc", "3"), "3");
     CHECK_EQ(snapshotEvent.objects.size(), size_t(2));
     CHECK(snapshotEvent.snapshotDone);
 

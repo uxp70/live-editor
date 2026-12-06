@@ -1043,7 +1043,23 @@ void Session::applySettings(proto::LevelSettings const& host) {
     settings->m_freeMode = host.freeMode;
     settings->m_noTimePenalty = host.noTimePenalty;
     settings->m_colorPage = host.colorPage;
+    settings->m_spawnGroup = host.spawnGroup;
+    settings->m_targetOrder = host.targetOrder;
+    settings->m_targetChannel = host.targetChannel;
+    settings->m_guidelineString = host.guidelines;
+    settings->m_propertykA23 = host.settingA23;
+    settings->m_propertykA24 = host.settingA24;
+    settings->m_propertykA44 = host.settingA44;
+    settings->m_nextFreeID = host.nextFreeID;
     applyColors(host.colors);
+
+    // The level's own custom-song and SFX lists decide what the game downloads
+    // and plays for Song and SFX Triggers, and they are saved with the level.
+    // Union them so an id the other player added at the same moment survives.
+    if (auto* level = m_level->m_level) {
+        level->m_songIDs = proto::mergeIdLists(level->m_songIDs, host.songIDs);
+        level->m_sfxIDs = proto::mergeIdLists(level->m_sfxIDs, host.sfxIDs);
+    }
 
     // This is the editor's own "Level Settings changed" callback: it rebuilds
     // the background, ground and colour sprites from what was just applied.
@@ -1062,6 +1078,16 @@ void Session::applySettings(proto::LevelSettings const& host) {
 
 void Session::broadcastSettings() {
     if (!hasEditor() || !m_level->m_level) return;
+
+    // The custom song and SFX lists are sets, not sequences: give them one
+    // canonical order so both copies save the same string. The game appends to
+    // them as triggers are made, so this also runs before every comparison.
+    if (auto* level = m_level->m_level) {
+        auto songs = proto::mergeIdLists(level->m_songIDs);
+        if (songs != level->m_songIDs) level->m_songIDs = std::move(songs);
+        auto sfx = proto::mergeIdLists(level->m_sfxIDs);
+        if (sfx != level->m_sfxIDs) level->m_sfxIDs = std::move(sfx);
+    }
 
     auto settings = localLevelSettings();
 
@@ -1461,6 +1487,8 @@ proto::LevelSettings Session::localLevelSettings() const {
     if (auto* level = m_level->m_level) {
         out.songId = level->m_songID;
         out.audioTrack = level->m_audioTrack;
+        out.songIDs = level->m_songIDs;
+        out.sfxIDs = level->m_sfxIDs;
     }
 
     auto* settings = m_level->m_levelSettings;
@@ -1506,6 +1534,17 @@ proto::LevelSettings Session::localLevelSettings() const {
     out.freeMode = settings->m_freeMode;
     out.noTimePenalty = settings->m_noTimePenalty;
     out.colorPage = settings->m_colorPage;
+    out.spawnGroup = settings->m_spawnGroup;
+    out.targetOrder = settings->m_targetOrder;
+    out.targetChannel = settings->m_targetChannel;
+    // kA14, the lines the Guideline Creator made. They are saved with the
+    // level, so they must be shared like the rest of the header.
+    out.guidelines = settings->m_guidelineString;
+    // The saved values the game has no UI for (see LevelSettingsObject).
+    out.settingA23 = settings->m_propertykA23;
+    out.settingA24 = settings->m_propertykA24;
+    out.settingA44 = settings->m_propertykA44;
+    out.nextFreeID = settings->m_nextFreeID;
     if (settings->m_effectManager) {
         out.colors = settings->m_effectManager->getSaveString();
     }
