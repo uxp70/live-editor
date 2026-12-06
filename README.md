@@ -192,7 +192,7 @@ you press Paste or Test; the **Save** button stores an address without testing
 it.
 
 The footer at the bottom of Server setup shows the installed version and what
-the updater last found, for example `v1.4.2 - up to date`. See
+the updater last found, for example `v1.4.3 - up to date`. See
 [Updates](#updates-automatic).
 
 ---
@@ -335,7 +335,7 @@ serves when it starts.
 | **Settings differ** | The objects match, but your background or level settings do not. They are not synced; the host's song is applied automatically, match the rest in **Level Settings**. |
 | Nothing happens when pressing **Test** | Wait a second; the relay can take a moment on a slow connection. |
 | The **LIVE** chip is missing | Check that Geode loaded (the Geode button in the main menu) and that both the mod and Geode are the versions above. |
-| Android says **not a valid Geode mod** | The file is probably still in **Download**, or Geode is older than 6.1.0. Copy the `.geode` into `/storage/emulated/0/Android/media/com.geode.launcher/game/geode/mods/` with a file manager, restart, and update Geode if needed. The Android file must be exactly **447,706 bytes**. |
+| Android says **not a valid Geode mod** | The file is probably still in **Download**, or Geode is older than 6.1.0. Copy the `.geode` into `/storage/emulated/0/Android/media/com.geode.launcher/game/geode/mods/` with a file manager, restart, and update Geode if needed. The Android file must be exactly **404,010 bytes**. |
 | Friends see an empty room list | They are on a different relay. Everyone must use the same address. |
 | **The relay panel did not open** | Open `http://127.0.0.1:3004/` yourself. If that does not load, read `live-editor-relay.log` in the relay folder. |
 | **Nothing happens when I double-click Start Relay** | Node.js is missing: a download page opens instead (Windows also shows a dialog). Install the LTS version and try again. |
