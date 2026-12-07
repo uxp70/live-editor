@@ -1,5 +1,13 @@
 #include "Session.hpp"
 
+#include "../core/Backup.hpp"
+#include "../core/Diagnostics.hpp"
+#include "Updater.hpp"
+
+#include <chrono>
+#include <cstdio>
+#include <ctime>
+
 #include "../core/Net.hpp"
 
 #include <algorithm>
@@ -9,6 +17,28 @@
 #include <random>
 
 using namespace geode::prelude;
+
+namespace {
+
+// One word for the report, so a pasted bug report says which build it is about
+// without the player having to look it up.
+char const* platformLabel() {
+#if defined(GEODE_IS_WINDOWS)
+    return "Windows 64-bit";
+#elif defined(GEODE_IS_MACOS)
+    return "macOS";
+#elif defined(GEODE_IS_IOS)
+    return "iOS";
+#elif defined(GEODE_IS_ANDROID) && defined(GEODE_IS_ARM64)
+    return "Android 64-bit";
+#elif defined(GEODE_IS_ANDROID)
+    return "Android 32-bit";
+#else
+    return "unknown platform";
+#endif
+}
+
+}  // namespace
 
 namespace liveedit {
 
@@ -362,6 +392,9 @@ void Session::handleRoomInfo(proto::RoomInfo const& info, bool created) {
         m_state = State::WaitingForHost;
         m_status = "waiting for host";
         m_needsResync = true;
+        // A new room gets its own chance to restore the level from the relay.
+        m_relaySnapshotTried = false;
+        m_relaySnapshotCooldown = 6.f;
         enqueue(proto::makeHello());
     }
 
@@ -699,6 +732,9 @@ void Session::handleEvent(proto::Event const& event) {
         case proto::EventType::Remove:
             applyRemoves(event.ids);
             break;
+        case proto::EventType::Claim:
+            applyClaim(event.from, event.claimId);
+            break;
         case proto::EventType::Cursor: {
             PeerCursor cursor;
             cursor.position = CCPoint(static_cast<float>(event.x), static_cast<float>(event.y));
@@ -911,6 +947,14 @@ void Session::acceptHostLevel() {
     bool previous = m_applying;
     m_applying = true;
     if (m_ui) m_ui->deselectAll();
+
+    // Take a copy of what is about to be erased. Object save strings are
+    // already in hand, so this needs no knowledge of where the level file is.
+    if (writeLevelBackup("replace")) {
+        Notification::create("Backed up this level to the mod's backups folder",
+                             NotificationIcon::Info)->show();
+    }
+
     m_level->removeAllObjects();
     // Every object that history pointed at is gone now; keeping the entries
     // would let undo resurrect or move objects of the level we just replaced.
@@ -1186,6 +1230,14 @@ void Session::tick(float dt) {
                 m_helloCooldown = 4.f;
                 enqueue(proto::makeHello());
             }
+
+            // A host that crashed after sending the level must not take it
+            // with it: the relay keeps the last snapshot it saw.
+            m_relaySnapshotCooldown -= dt;
+            if (m_relaySnapshotCooldown <= 0.f && !m_snapshotActive && !m_pendingMismatch) {
+                m_relaySnapshotCooldown = 6.f;
+                requestRelaySnapshot();
+            }
         }
     }
 
@@ -1207,12 +1259,26 @@ void Session::tick(float dt) {
             if (m_settings.deepSync) {
                 m_deepCooldown -= kScanInterval;
                 if (m_deepCooldown <= 0.f) {
-                    m_deepCooldown = kDeepInterval;
+                    // On a heavy level this rescan is the one thing that can
+                    // stutter the editor, so the gap grows with its measured
+                    // cost instead of always firing every 2.5 seconds.
+                    m_deepCooldown = perf::nextInterval(m_scanStats, kDeepInterval);
                     deep = true;
                 }
             }
+
+            auto started = std::chrono::steady_clock::now();
             scanObjects(deep);
+            if (deep) {
+                auto elapsed = std::chrono::duration<float, std::milli>(
+                                   std::chrono::steady_clock::now() - started).count();
+                perf::record(m_scanStats, elapsed);
+            }
         }
+
+        // Leases and the "someone else is editing that" line both expire on
+        // their own, so nothing lingers after the other player stops.
+        m_claims.expire(m_clock);
     }
 
     m_changeCooldown -= dt;
@@ -1438,9 +1504,15 @@ void Session::applyMove(proto::Transform const& transform) {
         // older move arriving now would snap it out from under them, which is
         // what looked like the level moving objects by itself; their own edit
         // is sent and wins instead.
-        if (it->second.dirty) return;
+        if (it->second.dirty) {
+            setNotice(m_claims.holder(transform.id, m_clock), "is editing that too");
+            return;
+        }
         auto recent = m_localMoveClock.find(transform.id);
-        if (recent != m_localMoveClock.end() && (m_clock - recent->second) < kLocalMoveGrace) return;
+        if (recent != m_localMoveClock.end() && (m_clock - recent->second) < kLocalMoveGrace) {
+            setNotice(m_claims.holder(transform.id, m_clock), "is editing that too");
+            return;
+        }
     }
 
     // Already there: repeating it would only make the editor redraw the
@@ -1555,6 +1627,10 @@ void Session::flushChanges() {
         // Remember when this move left, so an older one from the other player
         // does not undo it a moment later.
         m_localMoveClock[id] = m_clock;
+        // Say which object is being worked on, so two players on the same
+        // object can see it instead of quietly overwriting each other.
+        m_claims.claim(id, m_clientId, m_clock);
+        enqueue(proto::makeClaim(id));
         enqueue(proto::makeMove(transform));
     }
     m_pendingMoves.clear();
@@ -1763,6 +1839,155 @@ void Session::replayDeferred() {
     for (auto const& event : deferred) {
         handleEvent(event);
     }
+}
+
+void Session::applyClaim(int from, proto::ObjectId id) {
+    if (from == 0 || from == m_clientId || id == proto::kInvalidId) return;
+
+    // Their lease is recorded, but this player's own edit is never dropped for
+    // it: the local editor is the truth for what is on screen here. What the
+    // claim buys is an explanation when a move of theirs is ignored.
+    m_claims.claim(id, from, m_clock);
+    if (m_claims.holder(id, m_clock) == m_clientId) {
+        setNotice(from, "is editing that too");
+    }
+}
+
+void Session::setNotice(int from, std::string const& text) {
+    std::string name = "Another player";
+    for (auto const& member : m_members) {
+        if (member.id == from && !member.name.empty()) {
+            name = member.name;
+            break;
+        }
+    }
+    m_peerEditNotice = name + " " + text;
+    m_peerEditNoticeUntil = m_clock + 2.5f;
+}
+
+std::string Session::notice() const {
+    if (m_clock >= m_peerEditNoticeUntil) return {};
+    return m_peerEditNotice;
+}
+
+char const* Session::stateLabel() const {
+    switch (m_state) {
+        case State::Idle: return "idle";
+        case State::Connecting: return "connecting";
+        case State::WaitingForHost: return "waiting for the host";
+        case State::Active: return "active";
+        case State::Failed: return "failed";
+    }
+    return "idle";
+}
+
+std::string Session::diagnostics() const {
+    diag::Facts facts;
+    if (auto* mod = Mod::get()) facts.version = mod->getVersion().toNonVString(false);
+    facts.platform = platformLabel();
+    facts.relay = m_settings.serverUrl;
+    facts.state = stateLabel();
+    facts.code = m_code;
+    facts.roomTitle = m_roomTitle;
+    facts.host = isHost();
+    facts.members = static_cast<int>(m_members.size());
+    facts.objects = static_cast<int>(m_tracked.size());
+    facts.outbox = static_cast<int>(m_outbox.size());
+    facts.deferred = static_cast<int>(m_deferred.size());
+    facts.claims = static_cast<int>(m_claims.live(m_clock));
+    facts.pollSeconds = m_pollCooldown;
+    facts.scanMs = m_scanStats.avgMs;
+    facts.scanP95Ms = m_scanStats.p95Ms;
+    facts.updateStatus = update::status();
+    facts.status = m_status;
+    facts.error = m_error;
+    return diag::report(facts);
+}
+
+bool Session::writeLevelBackup(std::string const& reason) {
+    if (!hasEditor()) return false;
+    auto* mod = Mod::get();
+    if (!mod) return false;
+
+    std::vector<GameObject*> order;
+    auto objects = collectLocal(order);
+    if (objects.empty()) return false;
+
+    auto folder = mod->getSaveDir() / "backups";
+    if (!file::createDirectoryAll(folder).isOk()) {
+        log::warn("Live Editor: could not create the backups folder for {}", reason);
+        return false;
+    }
+
+    std::time_t now = std::time(nullptr);
+    std::tm utc{};
+#if defined(GEODE_IS_WINDOWS)
+    gmtime_s(&utc, &now);
+#else
+    gmtime_r(&now, &utc);
+#endif
+    char stamp[32];
+    std::snprintf(stamp, sizeof(stamp), "%04d-%02d-%02d-%02d%02d%02d", utc.tm_year + 1900,
+                  utc.tm_mon + 1, utc.tm_mday, utc.tm_hour, utc.tm_min, utc.tm_sec);
+
+    std::string name = "level";
+    if (m_level && m_level->m_level) name = std::string(m_level->m_level->m_levelName);
+
+    auto path = folder / backup::fileName(name, stamp);
+    auto written = file::writeString(path, backup::levelString(objects));
+    if (!written.isOk()) {
+        log::warn("Live Editor: could not write the {} backup to {}", reason, path);
+        return false;
+    }
+    log::info("Live Editor: backed up {} objects before {} to {}", objects.size(), reason, path);
+
+    // Keep the folder small: ten backups is plenty to recover a mistake from.
+    auto entries = file::readDirectory(folder);
+    if (entries.isOk()) {
+        std::vector<asp::fs::Path> files;
+        for (auto const& entry : entries.unwrap()) {
+            if (entry.extension() == ".gmd") files.push_back(entry);
+        }
+        std::sort(files.begin(), files.end());
+        auto drop = backup::pruneCount(files.size());
+        for (std::size_t i = 0; i < drop && i < files.size(); ++i) {
+            (void)asp::fs::remove(files[i]);
+        }
+    }
+    return true;
+}
+
+void Session::requestRelaySnapshot() {
+    if (m_state != State::WaitingForHost || m_baseUrl.empty() || m_code.empty()) return;
+    if (m_relaySnapshotTried) return;
+    m_relaySnapshotTried = true;
+
+    std::string url = m_baseUrl + "/api/rooms/" + m_code + "/snapshot";
+    std::weak_ptr<Session> weak = weak_from_this();
+    uint32_t generation = m_generation;
+
+    async::spawn(web::WebRequest().timeout(asp::Duration::fromSecs(20.0)).get(url),
+                 [weak, generation](web::WebResponse response) {
+        auto self = weak.lock();
+        if (!self || self->m_generation != generation) return;
+        if (self->m_state != State::WaitingForHost) return;
+        if (!response.ok()) return;
+
+        auto json = Json::parse(response.string().unwrapOr(std::string()));
+        if (!json) return;
+        auto const* chunks = json->find("chunks");
+        if (!chunks || !chunks->isArray() || chunks->items().empty()) return;
+
+        log::info("Live Editor: restoring the room's level from the relay");
+        for (auto const& entry : chunks->items()) {
+            auto event = proto::parseEvent(entry);
+            // The relay stored these addressed to whichever player the host was
+            // sending to; they belong to this player now.
+            event.to = self->m_clientId;
+            self->handleEvent(event);
+        }
+        self->m_relaySnapshotTried = true;
+    });
 }
 
 void Session::resetTracked() {

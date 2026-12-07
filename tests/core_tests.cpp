@@ -9,6 +9,10 @@
 #include "../src/core/Net.hpp"
 #include "../src/core/UiLayout.hpp"
 #include "../src/core/Update.hpp"
+#include "../src/core/Backup.hpp"
+#include "../src/core/Claims.hpp"
+#include "../src/core/Diagnostics.hpp"
+#include "../src/core/Perf.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -605,13 +609,20 @@ static void testWidgetPlacement() {
     CHECK(shifted.y - 20.f >= 110.f);
     CHECK(!overlaps(Rect{shifted.x - 40.f, shifted.y - 20.f, 80.f, 40.f}, corner[0]));
 
-    // Nothing free at all: the widget stays in the middle of the screen, where
-    // it is not hiding behind a toolbar it cannot avoid anyway.
+    // Nothing free at all: the widget covers as little as it can and keeps the
+    // edge it prefers. It must not drift to the middle, which is where the
+    // object tabs and the playtest cluster sit - the v1.5.0 screenshot bug.
     std::vector<Rect> full{{0.f, 0.f, 480.f, 320.f}};
     auto nowhere = placeWidget(screen, 80.f, 40.f, full, 8.f);
     CHECK(!nowhere.clear);
-    CHECK_EQ(nowhere.x, 240.f);
-    CHECK_EQ(nowhere.y, 160.f);
+    CHECK(nowhere.x - 40.f >= 0.f && nowhere.x + 40.f <= 480.f);
+    CHECK(nowhere.x > 240.f);
+
+    // Two obstacles of different sizes: the smaller overlap is chosen even
+    // though the widget still covers something.
+    std::vector<Rect> uneven{{0.f, 0.f, 200.f, 320.f}, {400.f, 0.f, 20.f, 320.f}};
+    auto tilted = placeWidget(screen, 60.f, 40.f, uneven, 8.f);
+    CHECK(tilted.x > 300.f);
 
     // Odd sizes never produce a position off the screen.
     auto big = placeWidget({300.f, 200.f}, 400.f, 300.f, {}, 8.f);
@@ -875,6 +886,198 @@ static void testFeedFallback() {
     CHECK(releaseAssetName("macos").empty());
 }
 
+// --- v1.5.0 additions -------------------------------------------------------
+
+static void testFitScaleGuards() {
+    // A node with no size must never produce an enormous scale: this is the
+    // exact shape of the v1.4.11 bug, where a bare CCDrawNode (0x0) was fitted
+    // into a round button and came out 999x, covering the editor in gold.
+    CHECK_EQ(ui::fitScale(0.f, 0.f, 20.f, 20.f), 1.f);
+    CHECK_EQ(ui::fitScale(-4.f, 18.f, 20.f, 20.f), 1.f);
+    CHECK_EQ(ui::fitScale(14.f, 18.f, 0.f, 0.f), 1.f);
+
+    // A normal icon is fitted to the box and never blown up past its size.
+    CHECK_EQ(ui::fitScale(40.f, 40.f, 20.f, 20.f), 0.5f);
+    CHECK_EQ(ui::fitScale(10.f, 10.f, 20.f, 20.f), 1.f);
+    CHECK_EQ(ui::fitScale(400.f, 10.f, 20.f, 20.f), 0.1f);
+    CHECK_EQ(ui::fitScale(400.f, 10.f, 20.f, 20.f, 0.05f), 0.05f);
+}
+
+static void testPlacementFallsBackToLeastCovered() {
+    ui::Screen screen{480.f, 320.f};
+
+    // Nothing free: the chip must not cover the middle of the editor, because
+    // that is where the object tabs and the playtest cluster are.
+    std::vector<ui::Rect> everything{{0.f, 0.f, 480.f, 320.f}};
+    auto spot = ui::placeWidget(screen, 80.f, 40.f, everything, 8.f);
+    CHECK(!spot.clear);
+    CHECK(spot.x >= 40.f && spot.x <= 440.f);
+    CHECK(spot.y >= 20.f && spot.y <= 300.f);
+
+    // One blocked corner still leaves a clear spot somewhere on the screen.
+    std::vector<ui::Rect> corner{{380.f, 260.f, 100.f, 60.f}};
+    auto clear = ui::placeWidget(screen, 80.f, 40.f, corner, 8.f);
+    CHECK(clear.clear);
+    CHECK(!ui::overlaps({clear.x - 40.f, clear.y - 20.f, 80.f, 40.f}, corner[0]));
+}
+
+static void testOverlayAdaptsToCrowding() {
+    // A desktop-sized editor with room to spare keeps the full block.
+    {
+        ui::Screen screen{1600.f, 900.f};
+        std::vector<ui::Rect> obstacles{{0.f, 854.f, 1600.f, 46.f}, {0.f, 0.f, 1600.f, 150.f}};
+        auto fit = ui::fitOverlay(screen, 120.f, 56.f, 90.f, 14.f, obstacles);
+        CHECK(fit.spot.clear);
+        CHECK(fit.showHint);
+        CHECK_EQ(fit.scale, 1.f);
+    }
+
+    // A phone in edit mode: the whole right-hand column and both toolbars are
+    // taken. Whatever it picks, it stays on screen, keeps its status line off
+    // the way before shrinking, and never grows.
+    {
+        ui::Screen screen{640.f, 360.f};
+        std::vector<ui::Rect> obstacles{
+            {0.f, 314.f, 640.f, 46.f},
+            {0.f, 0.f, 640.f, 120.f},
+            {540.f, 120.f, 100.f, 150.f},
+            {0.f, 150.f, 0.f, 0.f},
+        };
+        auto fit = ui::fitOverlay(screen, 150.f, 64.f, 120.f, 14.f, obstacles);
+        CHECK(fit.scale > 0.f && fit.scale <= 1.f);
+        CHECK(fit.spot.x >= 0.f && fit.spot.x <= 640.f);
+        CHECK(fit.spot.y >= 0.f && fit.spot.y <= 360.f);
+        if (fit.showHint) CHECK(fit.scale <= 1.f);
+    }
+
+    // A tiny screen where everything is covered still gives a usable answer.
+    {
+        ui::Screen screen{320.f, 180.f};
+        std::vector<ui::Rect> blocked{{0.f, 0.f, 320.f, 180.f}};
+        auto fit = ui::fitOverlay(screen, 200.f, 70.f, 100.f, 14.f, blocked);
+        CHECK(!fit.spot.clear);
+        CHECK(fit.scale >= 0.3f);
+        CHECK(fit.spot.x >= 0.f && fit.spot.x <= 320.f);
+    }
+}
+
+static void testBackupNaming() {
+    CHECK_EQ(backup::fileName("My Level: 2", "2026-12-07-1642"),
+             std::string("My-Level-2-2026-12-07-1642.gmd"));
+    CHECK_EQ(backup::fileName("", ""), std::string("level.gmd"));
+    CHECK_EQ(backup::fileName("../etc/passwd", "x"), std::string("etcpasswd-x.gmd"));
+    CHECK_EQ(backup::fileName("...", ""), std::string("level.gmd"));
+
+    CHECK_EQ(backup::levelString({"1_1_2_2;", "3_3"}), std::string("1_1_2_2;3_3;"));
+    CHECK_EQ(backup::levelString({}), std::string(""));
+
+    CHECK_EQ(backup::pruneCount(0), std::size_t(0));
+    CHECK_EQ(backup::pruneCount(3), std::size_t(0));
+    CHECK_EQ(backup::pruneCount(12), std::size_t(2));
+}
+
+static void testScanTiming() {
+    perf::Stats stats;
+    perf::record(stats, 2.f);
+    perf::record(stats, 4.f);
+    CHECK_EQ(stats.count, 2);
+    CHECK(stats.avgMs > 2.9f && stats.avgMs < 3.1f);
+    CHECK(stats.p95Ms >= 4.f);
+    // A cheap scan keeps the normal interval.
+    CHECK_EQ(perf::nextInterval(stats, 2.5f), 2.5f);
+
+    // An expensive one stretches it, but never past the cap.
+    perf::record(stats, 40.f);
+    float stretched = perf::nextInterval(stats, 2.5f);
+    CHECK(stretched > 2.5f);
+    CHECK(stretched <= 10.f);
+
+    CHECK_EQ(perf::nextInterval(perf::Stats{}, 2.5f), 2.5f);
+    perf::reset(stats);
+    CHECK_EQ(stats.count, 0);
+}
+
+static void testEditClaims() {
+    claims::Table table;
+    CHECK_EQ(table.holder(1, 0.f), 0);
+
+    table.claim(1, 7, 0.f);
+    CHECK_EQ(table.holder(1, 1.f), 7);
+    CHECK(table.heldByOther(1, 8, 1.f));
+    CHECK(!table.heldByOther(1, 7, 1.f));
+
+    // A second player cannot steal a live lease.
+    table.claim(1, 8, 1.f);
+    CHECK_EQ(table.holder(1, 1.5f), 7);
+    CHECK_EQ(table.live(1.f), std::size_t(1));
+
+    // It expires on its own, so a crash mid-drag cannot lock an object.
+    CHECK_EQ(table.holder(1, 4.f), 0);
+    table.claim(1, 8, 4.1f);
+    CHECK_EQ(table.holder(1, 4.2f), 8);
+
+    table.release(1);
+    CHECK_EQ(table.holder(1, 4.3f), 0);
+    CHECK_EQ(table.live(10.f), std::size_t(0));
+    table.expire(10.f);
+}
+
+static void testClaimMessage() {
+    auto message = makeClaim(0x1234ULL);
+    CHECK_EQ(message.find("type")->asString(), std::string("claim"));
+
+    auto event = parseEvent(message);
+    CHECK(event.type == EventType::Claim);
+    CHECK_EQ(event.claimId, ObjectId(0x1234));
+
+    // An unknown object id is not a claim.
+    CHECK_EQ(parseEvent(Json::object()).type, EventType::Unknown);
+}
+
+static void testSessionReport() {
+    diag::Facts facts;
+    facts.version = "v1.5.0";
+    facts.platform = "Windows 64-bit";
+    facts.gdVersion = "2.2091";
+    facts.relay = "http://192.168.1.20:3004";
+    facts.state = "active";
+    facts.code = "4K7QP";
+    facts.roomTitle = "Friday build";
+    facts.host = true;
+    facts.members = 3;
+    facts.objects = 812;
+    facts.claims = 2;
+    facts.pollSeconds = 0.31f;
+    facts.scanMs = 2.4f;
+    facts.scanP95Ms = 6.1f;
+    facts.updateStatus = "v1.5.0 - up to date";
+    facts.status = "live";
+
+    std::string text = diag::report(facts);
+    CHECK(text.find("Live Editor v1.5.0 session report") != std::string::npos);
+    CHECK(text.find("Windows 64-bit (GD 2.2091)") != std::string::npos);
+    CHECK(text.find("4K7QP") != std::string::npos);
+    CHECK(text.find("3 players") != std::string::npos);
+    CHECK(text.find("you are the host") != std::string::npos);
+    CHECK(text.find("812 tracked") != std::string::npos);
+    CHECK(text.find("2 edit claims") != std::string::npos);
+    CHECK(text.find("0.31 s") != std::string::npos);
+    CHECK(text.find("last error: -") != std::string::npos);
+
+    // Nothing secret can reach a report people paste into a chat: the format
+    // has no field for a token, a password or the level itself.
+    diag::Facts bare;
+    std::string empty = diag::report(bare);
+    CHECK(empty.find("token") == std::string::npos);
+    CHECK(empty.find("password") == std::string::npos);
+    CHECK(empty.find("relay: -") != std::string::npos);
+
+    // A very long error is cut instead of filling the message.
+    diag::Facts longError;
+    longError.error = std::string(400, 'x');
+    CHECK(diag::report(longError).find("...") != std::string::npos);
+}
+
 int main() {
     testJsonBasics();
     testJsonEscapes();
@@ -898,6 +1101,14 @@ int main() {
     testUpdateManifest();
     testGithubRelease();
     testFeedFallback();
+    testFitScaleGuards();
+    testPlacementFallsBackToLeastCovered();
+    testOverlayAdaptsToCrowding();
+    testBackupNaming();
+    testScanTiming();
+    testEditClaims();
+    testClaimMessage();
+    testSessionReport();
 
     if (g_failures == 0) {
         std::printf("OK: %d checks passed\n", g_checks);

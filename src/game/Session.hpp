@@ -10,6 +10,8 @@
 #include <unordered_set>
 #include <vector>
 
+#include "../core/Claims.hpp"
+#include "../core/Perf.hpp"
 #include "../core/Protocol.hpp"
 
 namespace liveedit {
@@ -106,6 +108,16 @@ public:
     // Presence ---------------------------------------------------------------
     std::vector<PeerCursor> cursors() const;
 
+    // A short line for the chip when a remote edit had to be ignored because
+    // this player is still moving the object. Empty when there is nothing to
+    // say, so the chip keeps its normal text.
+    std::string notice() const;
+
+    // Everything a bug report needs, as one block of text: version, platform,
+    // relay, session, counters, timings and the last error. No token, no
+    // password and no level content.
+    std::string diagnostics() const;
+
 private:
     struct Tracked {
         proto::ObjectId id = proto::kInvalidId;
@@ -196,6 +208,16 @@ private:
     proto::ObjectId nextObjectId();
     void resetTracked();
     void replayDeferred();
+    char const* stateLabel() const;
+    void applyClaim(int from, proto::ObjectId id);
+    // Copies the level's objects to the mod's save folder before anything
+    // destructive happens. "Replace mine" is the only action here that throws
+    // a player's work away, and until now nothing kept a copy of it.
+    bool writeLevelBackup(std::string const& reason);
+    void setNotice(int from, std::string const& text);
+    // Asks the relay for the room's last full snapshot. A host that vanished
+    // after uploading its level no longer takes the level with it.
+    void requestRelaySnapshot();
 
     static Ptr& current();
 
@@ -273,6 +295,15 @@ private:
     float m_shareCooldown = 0.f;
     std::vector<proto::SnapshotEntry> m_pendingObjects;
     std::vector<proto::Event> m_deferred;
+
+    // Who is editing what, so an ignored edit can be explained instead of
+    // silently vanishing. Leases expire on their own.
+    claims::Table m_claims;
+    perf::Stats m_scanStats;
+    std::string m_peerEditNotice;
+    float m_peerEditNoticeUntil = 0.f;
+    float m_relaySnapshotCooldown = 0.f;
+    bool m_relaySnapshotTried = false;
 
     std::unordered_map<int, PeerCursor> m_cursors;
     cocos2d::CCPoint m_lastCursor{-10000.f, -10000.f};

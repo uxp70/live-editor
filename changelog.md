@@ -1,3 +1,55 @@
+# v1.5.0
+
+- **The LIVE chip and the update button stopped taking over the editor.** They
+  were being placed on top of the EDIT OBJ / COLOR / HSV column because of how
+  Geometry Dash exposes that column: its editor bars are menus whose own content
+  size is zero, and a node's bounding box in cocos2d says nothing about its
+  children. The mod asked the column where it was and was told "nowhere", so it
+  treated that corner as free space. Each control is now measured as the union
+  of itself and everything inside it. On top of that the block adapts instead of
+  only moving: it drops its status line before it shrinks, shrinks before it
+  will sit on a control, never grows past a third of the screen width, and when
+  the editor truly leaves no gap it goes to the spot that covers the least
+  rather than the middle of the screen.
+- **A setting to hide the buttons.** If the chip ever gets in the way again,
+  **Show the LIVE chip in the editor** in the mod's settings hides the chip and
+  the round update button. A one-line escape hatch is cheaper than a broken
+  screen.
+- **Replace mine backs the level up first.** It is the one action here that
+  throws a player's work away, and nothing kept a copy. The level's objects are
+  now written to `backups/` in the mod's save folder before anything is erased,
+  with the level name and a timestamp, and the ten newest are kept.
+- **Copy session report in Server setup.** One press copies the version,
+  platform, relay, session state, object and queue counters, scan timings, the
+  updater's answer and the last error - everything a bug report needs, and
+  nothing private: no token, no password, no level content.
+- **Two players editing one object can see it.** Every move now carries a short
+  claim on the object, and a move that has to be ignored because you are still
+  dragging it says so on the chip ("pie is editing that too") instead of
+  vanishing without a word. Claims expire on their own, so nobody can lock an
+  object.
+- **A host that vanishes takes the level no more.** The relay keeps the last
+  full snapshot it saw for a room and serves it at
+  `GET /api/rooms/<code>/snapshot`, so a host whose game crashes after sending
+  the level no longer leaves the others with nothing. The mod asks for it when
+  no host has answered after a few seconds.
+- **Deep sync backs off on heavy levels.** The full rescan is now measured, and
+  the gap between rescans grows with its cost instead of always firing every 2.5
+  seconds - the one part of this mod that could visibly stutter a large level.
+- **The relay is harder to abuse when it is public.** Per-IP limits on creating
+  and joining rooms, a byte budget on stored event history (oldest events are
+  dropped and clients resync, instead of the relay growing without bound), room
+  snapshots written to disk with a 6-hour expiry, and an optional `RELAY_PIN`
+  that makes creating or joining a room require that PIN. The long-poll is never
+  rate-limited, and nothing secret is ever logged or returned.
+- **Tests now gate the build.** CI runs both suites (524 portable checks and 131
+  relay checks) before it will package anything, and a new
+  `scripts/verify-release.sh` proves `mod.json`, the newest `changelog.md`
+  heading, `dist/updates.json`, the `.sha256` files, each package's own
+  `mod.json` and the byte counts in this README all agree.
+- **`PLAYTEST.md`** is a ten-minute, two-window script for the playtest this mod
+  still owes, including the two regression checks from this release.
+
 # v1.4.11
 
 - **The whole editor is no longer covered in gold.** The arrow on the round

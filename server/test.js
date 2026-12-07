@@ -30,7 +30,17 @@ fs.writeFileSync(
 fs.writeFileSync(path.join(distDir, 'test-mod.geode'), packageBody);
 process.env.LIVE_EDITOR_DIST = distDir;
 
-const { server } = require('./server.js');
+// A parked poll answers when POLL_TIMEOUT_MS runs out, and this suite parks
+// several on purpose. Keep that wait short so the run is quick instead of
+// sitting through the production 20 seconds each time.
+process.env.POLL_TIMEOUT_MS = '1200';
+
+// Snapshot files belong next to the relay by default; keep them in a temporary
+// folder so a test run never writes into the repository.
+const snapshotDir = fs.mkdtempSync(path.join(os.tmpdir(), 'live-editor-snapshots-'));
+process.env.SNAPSHOT_DIR = snapshotDir;
+
+const { server, rooms, internals } = require('./server.js');
 
 let failures = 0;
 let checks = 0;
@@ -64,7 +74,7 @@ function baseUrl() {
 async function api(path, options = {}) {
     const response = await fetch(baseUrl() + path, {
         method: options.method || 'GET',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
         body: options.body === undefined ? undefined : JSON.stringify(options.body),
         signal: options.signal,
     });
@@ -361,6 +371,158 @@ async function main() {
     const resetPoll = await api(`/api/rooms/${host2.json.code}/events?token=${host2.json.token}&since=-1`);
     checkEqual(resetPoll.json.reset, true, 'stale since triggers a resync');
 
+    // A relay PIN ------------------------------------------------------------
+    process.env.RELAY_PIN = '4242';
+    const pinMissing = await api('/api/rooms', { method: 'POST', body: { name: 'NoPin' } });
+    checkEqual(pinMissing.status, 403, 'a relay with a PIN refuses a create without one');
+    checkEqual(pinMissing.json.error, 'This relay needs its PIN', 'the PIN refusal is the message the mod shows');
+    check(!JSON.stringify(pinMissing.json).includes('4242'), 'a refusal never echoes the PIN');
+
+    const pinWrong = await api('/api/rooms', { method: 'POST', body: { name: 'NoPin', pin: '0000' } });
+    checkEqual(pinWrong.status, 403, 'a wrong PIN is refused');
+
+    const pinHost = await api('/api/rooms', { method: 'POST', body: { name: 'PinHost', pin: '4242' } });
+    checkEqual(pinHost.status, 200, 'the right PIN creates a room');
+    check(!JSON.stringify(pinHost.json).includes('4242'), 'a room answer never contains the PIN');
+
+    const pinJoin = await api(`/api/rooms/${pinHost.json.code}/join`, { method: 'POST', body: { name: 'NoPin' } });
+    checkEqual(pinJoin.status, 403, 'a join without the PIN is refused');
+    const pinJoinOk = await api(`/api/rooms/${pinHost.json.code}/join`, {
+        method: 'POST',
+        body: { name: 'PinGuest', pin: '4242' },
+    });
+    checkEqual(pinJoinOk.status, 200, 'a join with the PIN is accepted');
+
+    delete process.env.RELAY_PIN;
+    const pinOff = await api('/api/rooms', { method: 'POST', body: { name: 'PinOff' } });
+    checkEqual(pinOff.status, 200, 'without RELAY_PIN nothing changes');
+    await api(`/api/rooms/${pinHost.json.code}/leave?token=${pinJoinOk.json.token}`, { method: 'POST' });
+    await api(`/api/rooms/${pinHost.json.code}/leave?token=${pinHost.json.token}`, { method: 'POST' });
+    await api(`/api/rooms/${pinOff.json.code}/leave?token=${pinOff.json.token}`, { method: 'POST' });
+
+    // Rate limits ------------------------------------------------------------
+    // A tunnel puts every request on 127.0.0.1, so the forwarded address is what
+    // separates one player from another. Each burst uses its own address.
+    const burstIp = { 'X-Forwarded-For': '203.0.113.9, 10.0.0.1' };
+    const burstRooms = [];
+    let lastCreate = null;
+    for (let i = 0; i < 31; ++i) {
+        lastCreate = await api('/api/rooms', { method: 'POST', body: { name: `Burst${i}` }, headers: burstIp });
+        if (i < 30) burstRooms.push(lastCreate);
+    }
+    checkEqual(lastCreate.status, 429, 'the 31st new room from one address is refused');
+    check(typeof lastCreate.json.error === 'string' && lastCreate.json.error.length > 0,
+        'the rate limit explains itself in the error the mod shows');
+    check(lastCreate.json.retryAfter > 0, 'the refusal says how long to wait');
+
+    const otherIp = await api('/api/rooms', {
+        method: 'POST',
+        body: { name: 'Other' },
+        headers: { 'X-Forwarded-For': '198.51.100.7' },
+    });
+    checkEqual(otherIp.status, 200, 'another address is not limited by that burst');
+
+    const stillPolling = await api(
+        `/api/rooms/${burstRooms[0].json.code}/events?token=${burstRooms[0].json.token}&since=${burstRooms[0].json.seq}`,
+        { headers: burstIp }
+    );
+    checkEqual(stillPolling.status, 200, 'polling is never rate limited');
+    await api(`/api/rooms/${otherIp.json.code}/leave?token=${otherIp.json.token}`, { method: 'POST' });
+    for (const room of burstRooms) {
+        await api(`/api/rooms/${room.json.code}/leave?token=${room.json.token}`, { method: 'POST', headers: burstIp });
+    }
+
+    const joinIp = { 'X-Forwarded-For': '203.0.113.20' };
+    const locked2 = await api('/api/rooms', {
+        method: 'POST',
+        body: { name: 'Locked2', password: 'pw' },
+        headers: joinIp,
+    });
+    let lastJoin = null;
+    for (let i = 0; i < 41; ++i) {
+        lastJoin = await api(`/api/rooms/${locked2.json.code}/join`, {
+            method: 'POST',
+            body: { name: 'Nope', password: 'bad' },
+            headers: joinIp,
+        });
+    }
+    checkEqual(lastJoin.status, 429, 'the 41st join attempt from one address is refused');
+    await api(`/api/rooms/${locked2.json.code}/leave?token=${locked2.json.token}`, { method: 'POST', headers: joinIp });
+
+    // The event history is bounded by bytes ----------------------------------
+    const historyRoom = await api('/api/rooms', { method: 'POST', body: { name: 'History' } });
+    process.env.RELAY_HISTORY_BYTES = '4096';
+    const filler = 'x'.repeat(2048);
+    for (let i = 0; i < 4; ++i) {
+        await api(`/api/rooms/${historyRoom.json.code}/send?token=${historyRoom.json.token}`, {
+            method: 'POST',
+            body: { type: 'add', objects: [[4294967297 + i, filler]] },
+        });
+    }
+    delete process.env.RELAY_HISTORY_BYTES;
+
+    const trimmed = await api(`/api/rooms/${historyRoom.json.code}/events?token=${historyRoom.json.token}&since=0`);
+    checkEqual(trimmed.json.reset, true, 'a room that outgrew its byte budget tells clients to resync');
+    const keptBytes = JSON.stringify(trimmed.json.events || []).length;
+    check(keptBytes <= 4096 + 4096, `the history is trimmed to its byte budget (${keptBytes} bytes kept)`);
+    const afterTrim = await api(
+        `/api/rooms/${historyRoom.json.code}/events?token=${historyRoom.json.token}&since=${trimmed.json.seq}`
+    );
+    checkEqual(afterTrim.status, 200, 'a trimmed room still polls normally');
+    await api(`/api/rooms/${historyRoom.json.code}/leave?token=${historyRoom.json.token}`, { method: 'POST' });
+
+    // A level survives the host leaving --------------------------------------
+    const snapHost = await api('/api/rooms', { method: 'POST', body: { name: 'SnapHost' } });
+    const snapCode = snapHost.json.code;
+    const snapGuest = await api(`/api/rooms/${snapCode}/join`, { method: 'POST', body: { name: 'SnapGuest' } });
+
+    await api(`/api/rooms/${snapCode}/send?token=${snapHost.json.token}`, {
+        method: 'POST',
+        body: { type: 'snapshot', to: snapGuest.json.clientId, total: 3, done: false, objects: [[1, '1,15;'], [2, '1,16;']] },
+    });
+    const halfway = await api(`/api/rooms/${snapCode}/snapshot`);
+    checkEqual(halfway.json.available, false, 'a half-sent snapshot is not served as a level');
+
+    await api(`/api/rooms/${snapCode}/send?token=${snapHost.json.token}`, {
+        method: 'POST',
+        body: { type: 'snapshot', to: snapGuest.json.clientId, total: 3, done: true, objects: [[3, '1,17;']] },
+    });
+    const snapNow = await api(`/api/rooms/${snapCode}/snapshot`);
+    checkEqual(snapNow.json.available, true, 'a complete snapshot is available');
+    checkEqual(snapNow.json.chunks.length, 2, 'both chunks are kept');
+    checkEqual(snapNow.json.chunks[0].objects.length, 2, 'the first chunk keeps its objects');
+    checkEqual(snapNow.json.chunks[1].objects[0][1], '1,17;', 'object data survives the cache');
+
+    await api(`/api/rooms/${snapCode}/leave?token=${snapGuest.json.token}`, { method: 'POST' });
+    await api(`/api/rooms/${snapCode}/leave?token=${snapHost.json.token}`, { method: 'POST' });
+    // The write is debounced per room, so give it a moment to land.
+    await sleep(500);
+
+    // The room is gone (as it would be once the reaper takes it), and the level
+    // is still there: that is the whole point of keeping it.
+    rooms.delete(snapCode);
+    const fromDisk = await api(`/api/rooms/${snapCode}/snapshot`);
+    checkEqual(fromDisk.json.available, true, 'the level is still there after the room is gone');
+    checkEqual(fromDisk.json.source, 'disk', 'it is read back from the snapshot file');
+    checkEqual(fromDisk.json.chunks.length, 2, 'the file holds the whole level');
+
+    checkEqual((await api('/api/rooms/ZZZZZ/snapshot')).json.available, false, 'an unknown code has no snapshot');
+    checkEqual((await api('/api/rooms/..%2F..%2Fetc/snapshot')).status, 404, 'a path in the code is refused');
+
+    // Every room that sent a snapshot has its own file, named after its code.
+    const snapFile = path.join(snapshotDir, `${snapCode}.json`);
+    check(fs.existsSync(snapFile), 'the snapshot was written to disk');
+    const onDisk = JSON.parse(fs.readFileSync(snapFile, 'utf8'));
+    checkEqual(onDisk.code, snapCode, 'the file is named after its own room');
+    checkEqual(onDisk.chunks.length, 2, 'the file holds every chunk');
+
+    const stale = Date.now() / 1000 - 7 * 60 * 60;
+    fs.utimesSync(snapFile, stale, stale);
+    const swept = await internals.sweepSnapshots();
+    check(swept.removed >= 1, 'a snapshot older than six hours is swept');
+    checkEqual(fs.existsSync(snapFile), false, 'the swept file is gone');
+    checkEqual((await api(`/api/rooms/${snapCode}/snapshot`)).json.available, false, 'a swept level is gone');
+
     // CORS preflight carries no body -----------------------------------------
     const preflight = await fetch(baseUrl() + '/api/rooms', { method: 'OPTIONS' });
     checkEqual(preflight.status, 204, 'preflight answers 204');
@@ -396,6 +558,7 @@ async function main() {
     checkEqual(released && released.json.members.length, 0, 'released poll reports an empty room');
 
     fs.rmSync(distDir, { recursive: true, force: true });
+    fs.rmSync(snapshotDir, { recursive: true, force: true });
 }
 
 main()

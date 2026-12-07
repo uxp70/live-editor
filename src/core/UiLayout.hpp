@@ -43,9 +43,43 @@ struct Placement {
 // Picks a spot for a w x h widget (given by its centre) so that it covers none
 // of `obstacles` and stays fully on screen. The right edge is preferred, since
 // that is where the chip has always lived, then the vertical centre. When
-// nothing is free the widget stays in the middle of the screen.
+// nothing is free the widget goes to the spot that covers the least of the
+// editor's controls - the middle of a busy editor is the object tabs and the
+// playtest cluster, which is the worst place to fall back to - and `clear`
+// reports that no free spot existed.
 Placement placeWidget(Screen screen, float w, float h, std::vector<Rect> const& obstacles,
                       float margin = 8.f);
+
+// The scale that fits a content box inside the box a button gives it. This is
+// the rule Geometry Dash's round buttons use to fit an icon: the smaller of the
+// two ratios, clamped. A zero-sized node is a real case, not a theoretical
+// one - a bare CCDrawNode has no size, and dividing by it produced a scale of
+// 999, which drew this mod's update arrow thousands of pixels wide and covered
+// the whole editor in gold (v1.4.11). Zero or negative content returns 1, which
+// is "leave it alone", and the result never exceeds 1: a small icon is not
+// blown up to fill a large button.
+float fitScale(float contentW, float contentH, float boxW, float boxH, float minScale = 0.1f);
+
+struct OverlayFit {
+    // Scale for the whole chip row (the round button and the chip together).
+    float scale = 1.f;
+    // Whether the status line under the chip can be drawn. It is the first
+    // thing dropped when room is short, because the chip alone is still usable.
+    bool showHint = true;
+    Placement spot{};
+};
+
+// Chooses how the editor chip adapts to the room the editor leaves it.
+//
+// The chip is not just placed, it changes shape: full size with its status
+// line, then without the line, then smaller. On a phone in edit mode - the
+// busiest screen Geometry Dash has - the full block is a sixth of the display,
+// and a block that size either covers a control or hangs off the edge. The row
+// is also capped to `maxWidthFraction` of the screen, so it cannot dominate
+// even when a free corner technically exists.
+OverlayFit fitOverlay(Screen screen, float rowW, float rowH, float hintW, float hintH,
+                      std::vector<Rect> const& obstacles, float margin = 10.f,
+                      float maxWidthFraction = 0.34f, float maxHeightFraction = 0.18f);
 
 struct PanelFit {
     // Scale to apply to the panel (never above 1).

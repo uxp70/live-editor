@@ -138,6 +138,9 @@ enum class EventType {
     Move,
     Replace,
     Remove,
+    // "I am editing this object." A short lease, so two players dragging the
+    // same object stop silently overwriting each other.
+    Claim,
     Cursor,
     Error,
     Resync,
@@ -154,6 +157,8 @@ struct Event {
     Transform transform;
     SnapshotEntry replace;
     std::vector<ObjectId> ids;
+    // claim: the object the sender is editing.
+    ObjectId claimId = kInvalidId;
     double x = 0.0;
     double y = 0.0;
     // Snapshots are chunked; `done` marks the final chunk.
@@ -195,6 +200,7 @@ bool canPruneColors(std::vector<int> const& hostIds, std::vector<int> const& pre
 std::string mergeIdLists(std::string_view first, std::string_view second = {});
 Json makeAdd(std::vector<SnapshotEntry> const& objects);
 Json makeMove(Transform const& transform);
+Json makeClaim(ObjectId id);
 Json makeReplace(SnapshotEntry const& object);
 Json makeRemove(std::vector<ObjectId> const& ids);
 Json makeSnapshot(int to, std::vector<SnapshotEntry> const& objects, int total, bool done,

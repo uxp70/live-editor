@@ -168,22 +168,56 @@ float nodeHeight(cocos2d::CCNode* node) {
     return node->getContentSize().height * node->getScaleY();
 }
 
-// A node's box in `space`'s coordinates. Used to measure Geometry Dash's own
-// editor controls, which live at different depths in the node tree.
-cocos2d::CCRect overlayBox(cocos2d::CCNode* node, cocos2d::CCNode* space) {
-    if (!node || !space || !node->isVisible() || !node->getParent()) return {};
+// Adds one node's box, and every box inside it, to `out` (in `space`'s
+// coordinates).
+//
+// This walks children because CCSprite::boundingBox() is the node's own content
+// size and says nothing about what it contains: Geometry Dash's editor bars are
+// menus and containers whose own size is 0x0, so asking one where it is got
+// "nowhere" and the chip was told the EDIT OBJ / COLOR column was empty space.
+// That is precisely where it then parked itself, covering those buttons.
+void unionBox(cocos2d::CCNode* node, cocos2d::CCNode* space, cocos2d::CCRect& out) {
+    if (!node || !space || !node->isVisible()) return;
 
     auto box = node->boundingBox();
-    if (box.size.width <= 0.f || box.size.height <= 0.f) return {};
-
     auto* parent = node->getParent();
-    auto bottomLeft = space->convertToNodeSpace(parent->convertToWorldSpace(box.origin));
-    auto topRight = space->convertToNodeSpace(
-        parent->convertToWorldSpace({box.origin.x + box.size.width, box.origin.y + box.size.height}));
+    if (parent && box.size.width > 0.f && box.size.height > 0.f) {
+        auto bottomLeft = space->convertToNodeSpace(parent->convertToWorldSpace(box.origin));
+        auto topRight = space->convertToNodeSpace(
+            parent->convertToWorldSpace({box.origin.x + box.size.width, box.origin.y + box.size.height}));
 
-    return cocos2d::CCRect(std::min(bottomLeft.x, topRight.x), std::min(bottomLeft.y, topRight.y),
-                           std::fabs(topRight.x - bottomLeft.x),
-                           std::fabs(topRight.y - bottomLeft.y));
+        cocos2d::CCRect rect(std::min(bottomLeft.x, topRight.x), std::min(bottomLeft.y, topRight.y),
+                             std::fabs(topRight.x - bottomLeft.x),
+                             std::fabs(topRight.y - bottomLeft.y));
+
+        if (out.size.width <= 0.f || out.size.height <= 0.f) {
+            out = rect;
+        } else {
+            float left = std::min(out.origin.x, rect.origin.x);
+            float bottom = std::min(out.origin.y, rect.origin.y);
+            float right = std::max(out.origin.x + out.size.width, rect.origin.x + rect.size.width);
+            float top = std::max(out.origin.y + out.size.height, rect.origin.y + rect.size.height);
+            out = cocos2d::CCRect(left, bottom, right - left, top - bottom);
+        }
+    }
+
+    auto* children = node->getChildren();
+    if (!children) return;
+    for (unsigned i = 0; i < children->count(); ++i) {
+        unionBox(static_cast<cocos2d::CCNode*>(children->objectAtIndex(i)), space, out);
+    }
+}
+
+// A node's box in `space`'s coordinates, including its children. Used to measure
+// Geometry Dash's own editor controls, which live at different depths in the
+// node tree.
+cocos2d::CCRect overlayBox(cocos2d::CCNode* node, cocos2d::CCNode* space) {
+    if (!node || !space) return {};
+
+    cocos2d::CCRect box{};
+    unionBox(node, space, box);
+    if (box.size.width <= 0.f || box.size.height <= 0.f) return {};
+    return box;
 }
 
 // Every editor control the chip has to stay away from, measured from the real
@@ -274,6 +308,11 @@ public:
         m_chip = CCMenuItemSpriteExtra::create(m_chipSprite, this, menu_selector(LiveOverlay::onOpen));
         menu->addChild(m_chip);
 
+        // The sizes the chip is drawn at before any adapting, so the layout can
+        // scale it without the scale feeding back into its own measurement.
+        m_chipBaseWidth = m_chipSprite ? m_chipSprite->getContentSize().width * m_chipSprite->getScaleX() : 74.f;
+        m_chipBaseHeight = m_chipSprite ? m_chipSprite->getContentSize().height * m_chipSprite->getScaleY() : 38.f;
+
         m_hint = makeLabel("play together", "chatFont.fnt", style::kBody, kGold);
         if (m_hint) {
             // Centred on the chip and placed by the layout code, never behind it.
@@ -301,6 +340,7 @@ public:
             if (circle) {
                 m_update = CCMenuItemSpriteExtra::create(circle, this, menu_selector(LiveOverlay::onUpdate));
                 menu->addChild(m_update);
+                m_updateBase = m_update->getContentSize().width * m_update->getScaleX();
             }
 
             m_updateBadge = cocos2d::CCDrawNode::create();
@@ -334,8 +374,10 @@ public:
         if (!m_session) return;
 
         // Geometry Dash's own "hide UI" hides every editor control; the chip is
-        // part of that interface, so it goes with them.
-        if (m_editor) this->setVisible(!m_editor->m_uiHidden);
+        // part of that interface, so it goes with them. The setting is the way
+        // out if a future layout mistake ever puts the chip somewhere it cannot
+        // be moved from - a switch that costs one line beats a broken screen.
+        if (m_editor) this->setVisible(!m_editor->m_uiHidden && overlayEnabled());
 
         m_session->tick(dt);
 
@@ -369,15 +411,16 @@ public:
     }
 
 private:
-    float chipWidth() const {
-        if (!m_chipSprite) return 74.f;
-        return m_chipSprite->getContentSize().width * m_chipSprite->getScaleX();
+    bool overlayEnabled() const {
+        auto* mod = Mod::get();
+        return !mod || mod->getSettingValue<bool>("overlay-buttons");
     }
 
-    float chipHeight() const {
-        if (!m_chipSprite) return 38.f;
-        return m_chipSprite->getContentSize().height * m_chipSprite->getScaleY();
-    }
+    // Base size times the current adaptation, never the sprite's own scale:
+    // the layout sets that scale, and reading it back would compound it.
+    float chipWidth() const { return m_chipBaseWidth * m_scale; }
+
+    float chipHeight() const { return m_chipBaseHeight * m_scale; }
 
     void layout() {
         placeChip();
@@ -390,42 +433,57 @@ private:
         auto size = cocos2d::CCDirector::get()->getWinSize();
         if (size.width <= 0.f || size.height <= 0.f) return;
 
-        float width = chipWidth();
-        float height = chipHeight();
-
-        float buttonSize = m_update ? m_update->getContentSize().width * m_update->getScaleX() : 0.f;
+        float buttonSize = m_update ? m_updateBase : 0.f;
         float buttonGap = m_update ? 8.f : 0.f;
-        float rowHeight = std::max(height, buttonSize);
-        float rowWidth = buttonSize + buttonGap + width;
+        float rowHeight = std::max(m_chipBaseHeight, buttonSize);
+        float rowWidth = buttonSize + buttonGap + m_chipBaseWidth;
 
         float labelWidth = m_hint ? m_hint->getContentSize().width * m_hint->getScaleX() : 0.f;
         float labelHeight = m_hint ? nodeHeight(m_hint) : 0.f;
-        float gap = labelHeight > 0.f ? 4.f : 0.f;
 
-        float boxWidth = std::max(rowWidth, labelWidth);
-        float boxHeight = rowHeight + labelHeight + gap;
+        // Adapt rather than just relocate: the block drops its status line
+        // before it shrinks, and shrinks before it is allowed to sit on a
+        // control. Two buttons in a column is a sixth of a phone screen, which
+        // is why the full-size version kept landing on the editor's own panels.
+        auto fit = ui::fitOverlay({size.width, size.height}, rowWidth, rowHeight,
+                                  labelWidth, labelHeight, editorObstacles(m_editor, this), 10.f);
+        m_scale = fit.scale;
 
-        auto spot = ui::placeWidget({size.width, size.height}, boxWidth, boxHeight,
-                                    editorObstacles(m_editor, this), 10.f);
+        if (m_chip) m_chip->setScale(fit.scale);
+        if (m_update) m_update->setScale(fit.scale);
 
-        float rowLeft = spot.x - rowWidth * 0.5f;
-        float rowY = spot.y + (boxHeight - rowHeight) * 0.5f;
-        float chipX = rowLeft + buttonSize + buttonGap + width * 0.5f;
+        float width = m_chipBaseWidth * fit.scale;
+        float height = m_chipBaseHeight * fit.scale;
+        float scaledButton = buttonSize * fit.scale;
+        float gap = m_update ? buttonGap : 0.f;
+        float rowW = scaledButton + gap + width;
+        float rowH = std::max(height, scaledButton);
+
+        float shownLabelHeight = fit.showHint ? labelHeight : 0.f;
+        float lineGap = fit.showHint ? 4.f : 0.f;
+        float boxHeight = rowH + shownLabelHeight + lineGap;
+
+        float rowLeft = fit.spot.x - rowW * 0.5f;
+        float rowY = fit.spot.y + (boxHeight - rowH) * 0.5f;
+        float chipX = rowLeft + scaledButton + gap + width * 0.5f;
 
         if (m_chip) m_chip->setPosition({chipX, rowY});
         if (m_update) {
-            float buttonX = rowLeft + buttonSize * 0.5f;
+            float buttonX = rowLeft + scaledButton * 0.5f;
             m_update->setPosition({buttonX, rowY});
             if (m_updateBadge) {
-                m_updateBadge->setPosition({buttonX + buttonSize * 0.3f, rowY + buttonSize * 0.3f});
+                m_updateBadge->setPosition({buttonX + scaledButton * 0.3f, rowY + scaledButton * 0.3f});
             }
         }
 
         if (m_hint) {
-            float half = labelWidth * 0.5f;
-            float low = half + 4.f;
-            float x = std::clamp(chipX, low, std::max(low, size.width - half - 4.f));
-            m_hint->setPosition({x, spot.y - (boxHeight - labelHeight) * 0.5f});
+            m_hint->setVisible(fit.showHint);
+            if (fit.showHint) {
+                float half = labelWidth * 0.5f;
+                float low = half + 4.f;
+                float x = std::clamp(chipX, low, std::max(low, size.width - half - 4.f));
+                m_hint->setPosition({x, fit.spot.y - (boxHeight - shownLabelHeight) * 0.5f});
+            }
         }
     }
 
@@ -482,34 +540,42 @@ private:
         std::string text;
         cocos2d::ccColor3B colour = kMuted;
 
-        switch (m_session->state()) {
-            case Session::State::Idle:
-                text = "play together";
-                colour = kGold;
-                break;
-            case Session::State::Connecting:
-                text = "connecting...";
-                break;
-            case Session::State::WaitingForHost:
-                text = m_session->hasPendingMismatch() ? "check your level" : "downloading level...";
-                break;
-            case Session::State::Active: {
-                text = m_session->code();
-                auto count = static_cast<int>(m_session->members().size());
-                if (!text.empty()) text += "  ";
-                text += count > 1 ? fmt::format("{} here", count) : std::string("waiting for a friend");
-                colour = kGreen;
-                break;
+        // A remote edit that had to be ignored gets one line here. Losing an
+        // edit silently is what makes two players think the mod is broken.
+        auto notice = m_session->notice();
+        if (!notice.empty()) {
+            text = notice;
+            colour = kGold;
+        } else {
+            switch (m_session->state()) {
+                case Session::State::Idle:
+                    text = "play together";
+                    colour = kGold;
+                    break;
+                case Session::State::Connecting:
+                    text = "connecting...";
+                    break;
+                case Session::State::WaitingForHost:
+                    text = m_session->hasPendingMismatch() ? "check your level" : "downloading level...";
+                    break;
+                case Session::State::Active: {
+                    text = m_session->code();
+                    auto count = static_cast<int>(m_session->members().size());
+                    if (!text.empty()) text += "  ";
+                    text += count > 1 ? fmt::format("{} here", count) : std::string("waiting for a friend");
+                    colour = kGreen;
+                    break;
+                }
+                case Session::State::Failed:
+                    text = "tap to fix";
+                    colour = kRed;
+                    break;
             }
-            case Session::State::Failed:
-                text = "tap to fix";
-                colour = kRed;
-                break;
         }
 
         // Only new words change the label's width, so only new words need the
         // block placed again.
-        text = clip(text, 30);
+        text = clip(text, 34);
         if (text != m_hintText) {
             m_hintText = text;
             m_hint->setString(text.c_str());
@@ -646,6 +712,11 @@ private:
     LevelEditorLayer* m_level = nullptr;
     CCMenuItemSpriteExtra* m_chip = nullptr;
     cocos2d::CCNode* m_chipSprite = nullptr;
+    float m_chipBaseWidth = 74.f;
+    float m_chipBaseHeight = 38.f;
+    float m_updateBase = 0.f;
+    // The adaptation the layout chose this frame (1 = full size).
+    float m_scale = 1.f;
     cocos2d::CCLabelBMFont* m_hint = nullptr;
     CCMenuItemSpriteExtra* m_update = nullptr;
     cocos2d::CCDrawNode* m_updateBadge = nullptr;
@@ -1198,6 +1269,10 @@ private:
                                   [this](Button*) { copyShare(); });
         auto* checkBtn = addButton(content, "Check for updates", style::kSecondary,
                                    [this](Button*) { checkUpdates(); });
+        // A bug report that carries the version, the relay, the counters and
+        // the timings is worth a page of guessing. One press copies it.
+        auto* reportBtn = addButton(content, "Copy session report", style::kSecondary,
+                                    [this](Button*) { copyReport(); });
 
         m_status = makeLabel("", "chatFont.fnt", style::kBody, kMuted);
         if (m_status) {
@@ -1222,6 +1297,7 @@ private:
         stack.row({{pasteBtn, -126.f}, {saveBtn, 0.f}, {testBtn, 128.f}});
         stack.line(copyBtn);
         stack.line(checkBtn, style::kGap + 2.f);
+        stack.line(reportBtn);
         stack.line(m_status);
         stack.line(m_version, 0.f);
 
@@ -1362,6 +1438,20 @@ private:
                             copied ? NotificationIcon::Success : NotificationIcon::Error)->show();
         setStatus(copied ? ("Copied: " + value) : std::string("Could not copy the address."),
                   copied ? kGreen : kRed);
+    }
+
+    // Everything a report needs, without a token, a password or any level
+    // content: the same facts the panel already shows, plus the counters and
+    // the scan timings nobody can see otherwise.
+    void copyReport() {
+        if (!m_session) return;
+
+        auto text = m_session->diagnostics();
+        if (clipboard::write(text)) {
+            setStatus("Session report copied - paste it where you report the problem.", kGreen);
+        } else {
+            setStatus("Could not copy the session report.", kRed);
+        }
     }
 
     void test() {

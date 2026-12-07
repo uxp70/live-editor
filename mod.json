@@ -8,7 +8,7 @@
 	},
 	"id": "buffy.live-editor",
 	"name": "Live Editor",
-	"version": "v1.4.11",
+	"version": "v1.5.0",
 	"developer": "Buffy",
 	"description": "Build levels together in real time. Named rooms, private password rooms, a double-click relay launcher - and it updates itself from the GitHub releases, with a Check for updates button in Server setup.",
 	"tags": [
@@ -62,6 +62,16 @@
 		"show-cursors": {
 			"type": "bool",
 			"name": "Show other players' cursors",
+			"default": true
+		},
+		"overlay-title": {
+			"type": "title",
+			"name": "Editor buttons"
+		},
+		"overlay-buttons": {
+			"type": "bool",
+			"name": "Show the LIVE chip in the editor",
+			"description": "The chip and the round update button place themselves away from the editor's own controls and shrink when room is short. Turn this off to hide both; turn it back on here in the mod's settings.",
 			"default": true
 		},
 		"update-title": {

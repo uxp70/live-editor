@@ -13,6 +13,10 @@ OUT="${TMPDIR:-/tmp}/live-editor-core-tests"
     src/core/Net.cpp \
     src/core/Protocol.cpp \
     src/core/UiLayout.cpp \
-    src/core/Update.cpp
+    src/core/Update.cpp \
+    src/core/Backup.cpp \
+    src/core/Claims.cpp \
+    src/core/Diagnostics.cpp \
+    src/core/Perf.cpp
 
 "$OUT"

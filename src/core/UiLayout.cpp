@@ -34,6 +34,20 @@ bool overlaps(Rect a, Rect b) {
     return a.x < b.right() && b.x < a.right() && a.y < b.top() && b.y < a.top();
 }
 
+namespace {
+
+// How much area two rectangles share. Used to pick the least bad spot when the
+// editor leaves nothing free.
+float overlapArea(Rect a, Rect b) {
+    if (!overlaps(a, b)) return 0.f;
+    float w = std::min(a.right(), b.right()) - std::max(a.x, b.x);
+    float h = std::min(a.top(), b.top()) - std::max(a.y, b.y);
+    if (w <= 0.f || h <= 0.f) return 0.f;
+    return w * h;
+}
+
+}  // namespace
+
 Placement placeWidget(Screen screen, float w, float h, std::vector<Rect> const& obstacles,
                       float margin) {
     Placement result;
@@ -75,6 +89,14 @@ Placement placeWidget(Screen screen, float w, float h, std::vector<Rect> const& 
     float bestY = result.y;
     float bestPreference = 0.f;
 
+    // The spot that covers the least of the editor, used only when every
+    // candidate covers something.
+    bool fallbackFound = false;
+    float fallbackX = result.x;
+    float fallbackY = result.y;
+    float fallbackArea = 0.f;
+    float fallbackPreference = 0.f;
+
     for (int row = 0; row < kRows; ++row) {
         float y = bottom + (top - bottom) * static_cast<float>(row) / static_cast<float>(kRows - 1);
 
@@ -83,13 +105,28 @@ Placement placeWidget(Screen screen, float w, float h, std::vector<Rect> const& 
             auto rect = widgetAt(x, y, w, h);
 
             bool clear = true;
+            float covered = 0.f;
             for (auto const& obstacle : obstacles) {
-                if (!obstacle.empty() && overlaps(rect, obstacle)) {
-                    clear = false;
-                    break;
-                }
+                if (obstacle.empty()) continue;
+                if (overlaps(rect, obstacle)) clear = false;
+                covered += overlapArea(rect, obstacle);
             }
-            if (!clear) continue;
+            if (!clear) {
+                // Least covered wins; between equals, keep the same preference
+                // the clear case uses, so a uniformly busy editor still puts
+                // the chip where players look for it instead of dead centre.
+                float preference = -std::fabs(x - preferredX) - std::fabs(y - preferredY) * 0.35f;
+                bool better = !fallbackFound || covered < fallbackArea - 0.5f ||
+                              (std::fabs(covered - fallbackArea) <= 0.5f && preference > fallbackPreference);
+                if (better) {
+                    fallbackFound = true;
+                    fallbackX = x;
+                    fallbackY = y;
+                    fallbackArea = covered;
+                    fallbackPreference = preference;
+                }
+                continue;
+            }
 
             // Of the spots that touch nothing, prefer the right edge, then the
             // vertical centre: that is where the chip has always lived.
@@ -107,11 +144,96 @@ Placement placeWidget(Screen screen, float w, float h, std::vector<Rect> const& 
         result.x = bestX;
         result.y = bestY;
         result.clear = true;
+    } else if (fallbackFound) {
+        result.x = fallbackX;
+        result.y = fallbackY;
+        result.clear = false;
     }
 
     result.x = clampCenterX(result.x, screen, w);
     result.y = clampCenterY(result.y, screen, h);
     return result;
+}
+
+float fitScale(float contentW, float contentH, float boxW, float boxH, float minScale) {
+    // The v1.4.11 crash course: a node with no size cannot be fitted by
+    // dividing by it, and a clamp alone does not save you - clamp(inf, 0.1, 999)
+    // is 999. Anything that cannot be measured keeps its own scale.
+    if (!(contentW > 0.f) || !(contentH > 0.f)) return 1.f;
+    if (!(boxW > 0.f) || !(boxH > 0.f)) return 1.f;
+    if (!(minScale > 0.f)) minScale = 0.f;
+
+    float scale = std::min(boxW / contentW, boxH / contentH);
+    if (!(scale > 0.f)) return 1.f;
+    scale = std::min(scale, 1.f);
+    return std::max(scale, minScale);
+}
+
+OverlayFit fitOverlay(Screen screen, float rowW, float rowH, float hintW, float hintH,
+                      std::vector<Rect> const& obstacles, float margin,
+                      float maxWidthFraction, float maxHeightFraction) {
+    OverlayFit fit;
+
+    float rowWidth = std::max(0.f, rowW);
+    float rowHeight = std::max(0.f, rowH);
+    bool hasHint = hintW > 0.f && hintH > 0.f;
+
+    if (rowWidth <= 0.f || rowHeight <= 0.f || screen.width <= 0.f || screen.height <= 0.f) {
+        fit.spot = placeWidget(screen, rowWidth, rowHeight, obstacles, margin);
+        fit.showHint = hasHint && fit.spot.clear;
+        return fit;
+    }
+
+    // Even with room to spare, the block may not take over the display. The
+    // status line is part of the height it is capped against.
+    float cap = 1.f;
+    if (maxWidthFraction > 0.f) cap = std::min(cap, screen.width * maxWidthFraction / rowWidth);
+    if (maxHeightFraction > 0.f) {
+        float fullHeight = rowHeight + (hasHint ? hintH + 4.f : 0.f);
+        cap = std::min(cap, screen.height * maxHeightFraction / std::max(1.f, fullHeight));
+    }
+    cap = std::clamp(cap, 0.4f, 1.f);
+
+    // Full size first, then the status line goes, then the row itself shrinks.
+    // Each step is tried against the real obstacles before the next one is
+    // considered, so the first shape that fits is the one used.
+    struct Step {
+        float scale;
+        bool hint;
+    };
+    Step const steps[] = {
+        {1.f, true},
+        {1.f, false},
+        {0.85f, false},
+        {0.7f, false},
+        {0.55f, false},
+    };
+
+    for (auto const& step : steps) {
+        bool hint = step.hint && hasHint;
+        float scale = std::max(0.3f, cap * step.scale);
+        float w = rowWidth * scale;
+        float h = rowHeight * scale;
+
+        float boxWidth = std::max(w, hint ? hintW : 0.f);
+        float boxHeight = h + (hint ? hintH + 4.f : 0.f);
+
+        auto spot = placeWidget(screen, boxWidth, boxHeight, obstacles, margin);
+        if (spot.clear) {
+            fit.scale = scale;
+            fit.showHint = hint;
+            fit.spot = spot;
+            return fit;
+        }
+
+        // Remember the smallest shape's placement: if nothing is free, the
+        // smallest block covering the least area is the least intrusive one.
+        fit.scale = scale;
+        fit.showHint = hint;
+        fit.spot = spot;
+    }
+
+    return fit;
 }
 
 PanelFit fitPanel(Screen screen, float w, float h, float keyboard, float border) {

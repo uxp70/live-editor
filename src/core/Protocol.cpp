@@ -49,6 +49,7 @@ EventType eventTypeFromName(std::string_view name) {
     if (name == "move") return EventType::Move;
     if (name == "replace") return EventType::Replace;
     if (name == "remove") return EventType::Remove;
+    if (name == "claim") return EventType::Claim;
     if (name == "cursor") return EventType::Cursor;
     if (name == "error") return EventType::Error;
     if (name == "resync") return EventType::Resync;
@@ -354,6 +355,12 @@ Json makeMove(Transform const& transform) {
     return json;
 }
 
+Json makeClaim(ObjectId id) {
+    Json json = baseMessage("claim");
+    json.set("id", id);
+    return json;
+}
+
 Json makeReplace(SnapshotEntry const& object) {
     Json json = baseMessage("replace");
     json.set("id", object.id);
@@ -555,6 +562,10 @@ Event parseEvent(Json const& json) {
             if (auto const* id = json.find("id")) event.replace.id = id->asUint();
             if (auto const* data = json.find("data")) event.replace.data = data->asString();
             if (auto const* layer = json.find("layer")) event.replace.layer = static_cast<int>(layer->asInt());
+            break;
+        }
+        case EventType::Claim: {
+            if (auto const* id = json.find("id")) event.claimId = id->asUint();
             break;
         }
         case EventType::Remove: {

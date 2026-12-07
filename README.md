@@ -259,9 +259,9 @@ room changes it; there is no settings prompt any more.
 
 | Panel | Where it opens | What it is for |
 | --- | --- | --- |
-| **LIVE chip** | in the editor | Opens the Build Together window. Its line shows the session code and player count, or **tap to fix** after an error. It hides when you hide the editor UI. |
+| **LIVE chip** | in the editor | Opens the Build Together window. Its line shows the session code and player count, or **tap to fix** after an error. It hides when you hide the editor UI, and both it and the round update button move away from the editor's own controls and shrink when room is short - a third of the screen width at most. If you would rather not have them, turn off **Show the LIVE chip in the editor** in the mod's settings. |
 | **Build Together** | press **LIVE** | The main window: **Host a session**, **Browse rooms**, **Rejoin**, a code box with **Join**, your relay address and **Server setup**. |
-| **Server setup** | bottom of Build Together | The relay address: **Paste**, **Save**, **Test**, **Copy address for friends**, **Check for updates**. The footer shows the version and update status. |
+| **Server setup** | bottom of Build Together | The relay address: **Paste**, **Save**, **Test**, **Copy address for friends**, **Check for updates**, **Copy session report**. The footer shows the version and update status. **Copy session report** puts the version, platform, relay, session state, counters, scan timings and the last error on your clipboard for a bug report - it contains no token, no password and no level content. |
 | **New session** | **Host a session** | An optional room name and password, then **Create session**. |
 | **Rooms** | **Browse rooms** | Live room list with **Join** on each row, plus **Refresh** and **New session**. Refreshes itself every 3 seconds. |
 | **Password** | joining a locked room | Type the room password and press **Join**. It is not saved anywhere. |
@@ -352,6 +352,8 @@ download. [`scripts/make-updates.py`](scripts/make-updates.py) still regenerates
 | *That session is full* | The room already has 8 players. |
 | *That room is locked* / *Wrong password* | Ask the host for the room password. The prompt reopens with the relay's reason. |
 | **The whole editor is covered in yellow or gold** | v1.4.9 and v1.4.10 drew the round update button's gold arrow at 999x, so its fill covered the editor. Update to **v1.4.11**. Your level was not touched: the objects, groups and colours are exactly as they were. |
+| **The LIVE chip or the update button sits on an editor button** | They place themselves from the controls the editor actually laid out and shrink when space is short, so this should not happen. If it does, turn off **Show the LIVE chip in the editor** in the mod's settings and report it with **Server setup → Copy session report**. |
+| **I lost a level after Replace mine** | Check `backups/` in the mod's save folder: the level's objects are copied there before **Replace mine** erases anything, ten newest kept. |
 | **Everything is one flat colour after joining** | That was the palette bug fixed in **v1.4.10**: leave the level **without saving** once, then open it again - the file on disk keeps its colours until you save over it. |
 | **Your level differs from the host's** | The objects in your open level do not match the host's. **Replace mine** copies the host's objects and level header into that level and erases its objects. |
 | Nothing happens when pressing **Test** | Wait a second; the relay can take a moment on a slow connection. |
@@ -485,15 +487,28 @@ relay's event history.
 | `POST /api/rooms/:code/send?token` | broadcast an event |
 | `POST /api/rooms/:code/leave?token` | leave / free the slot |
 | `GET /api/health` | health check |
+| `GET /api/rooms/:code/snapshot` | the last full level snapshot the relay saw for that room, so a joiner can rebuild it without the original host |
 | `GET /updates.json` | newest version, with URL, size and SHA-256 per platform |
 | `GET /download/:file.geode` | serves a package from the relay folder |
 
 Message types: `hello`, `snapshot`, `add`, `move`, `replace`, `remove`,
-`cursor`, `member-join`, `member-leave`, `host-change`, `error`. The full
-encoder/decoder lives in [`src/core/Protocol.cpp`](src/core/Protocol.cpp).
+`claim`, `cursor`, `member-join`, `member-leave`, `host-change`, `error`. The
+full encoder/decoder lives in [`src/core/Protocol.cpp`](src/core/Protocol.cpp).
 
 Passwords are stored only as a SHA-256 hash, in memory, and are never returned
 by any endpoint.
+
+### Keeping a public relay healthy
+
+The relay enforces a few limits so one misbehaving client or a public tunnel
+cannot take it down: 30 room creations and 40 joins per minute per IP address
+(the long-poll is never limited, and `X-Forwarded-For` is honoured so the
+limits survive a tunnel), a byte budget for a room's stored event history
+(oldest events are dropped and clients resync rather than the relay growing
+without bound), and at most 8 players in each of at most 500 rooms. Set
+`RELAY_PIN` to require that PIN when creating or joining a room - the relay
+never logs it and never sends it back. Room snapshots live under
+`.live-editor-snapshots/` beside the relay and expire after 6 hours.
 
 ---
 
@@ -505,8 +520,9 @@ The protocol layer has no Geode dependency, so it is unit tested on any machine
 with a C++20 compiler:
 
 ```bash
-tests/run.sh                # 376 checks
-cd server && node test.js   # 91 checks, starts the real relay
+tests/run.sh                # 524 checks
+cd server && node test.js   # 131 checks, starts the real relay
+sh scripts/verify-release.sh  # mod.json, changelog, dist/ and README agree
 ```
 
 ### Build it online
@@ -522,6 +538,12 @@ action and uploads the combined `.geode` as a downloadable artifact.
 
 Nothing has to be installed locally, and GitHub lets you start it from the
 mobile app too.
+
+Every push also runs both test suites, and packaging will not start unless they
+pass. [`scripts/verify-release.sh`](scripts/verify-release.sh) checks that
+`mod.json`, the newest `changelog.md` heading, `dist/updates.json`, the
+`.sha256` files, each package's own `mod.json` and this README's byte counts all
+agree; with `--published` it also compares every asset on the newest release.
 
 ### Build it here (Linux x86_64)
 
@@ -563,15 +585,18 @@ scripts/      pinned Android/Windows builds and the manifest generator
 
 - **Built and linked, but not yet played.** Both packages are real Geode
   releases, and the protocol and relay are tested, but no one has launched
-  Geometry Dash with either of them. Try it on a throwaway level with a second
-  player before trusting it with a real level.
+  Geometry Dash with either of them. [`PLAYTEST.md`](PLAYTEST.md) is the
+  ten-minute two-window script for that first run. Try it on a throwaway level
+  with a second player before trusting it with a real level.
 - **Windows uses a stand-in for one editor call.** Geometry Dash's Windows build
   does not export `LevelEditorLayer::objectMoved`, so after a remote move the
   object's editor section is refreshed with `updateObjectSection` instead. The
   data that gets saved is unaffected, but this is the one platform-specific
   difference in the sync code, and a Windows playtest is still owed.
-- Deep sync rescans every object's save string every 2.5 s; on very large levels
-  turn it off in settings.
+- Deep sync rescans every object's save string every 2.5 s by default. The time
+  it takes is measured and the gap grows with it on a heavy level, up to 10 s,
+  so a large level gets fewer rescans instead of a stutter; turn it off
+  altogether in settings if you do not need trigger and colour edits synced.
 - **Editor layers and stacking are synced.** Every object message carries the
   editor layer it was made in, and remote objects are put in that layer, so the
   same object is in front for everyone. This is what makes two screenshots of
@@ -632,4 +657,5 @@ scripts/      pinned Android/Windows builds and the manifest generator
 | Edit settle delay | `0.2` s | Delay before an edit is broadcast |
 | Sync object property edits | on | Periodic full rescan for trigger/colour/group changes |
 | Show other players' cursors | on | Coloured cursors for other players |
+| Show the LIVE chip in the editor | on | The chip and the round update button; turn off to hide both |
 | Install updates automatically | on | Prompt for, download and install newer GitHub releases (see [Updates](#updates-automatic)) |
