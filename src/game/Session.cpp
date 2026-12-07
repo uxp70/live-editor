@@ -1951,7 +1951,7 @@ bool Session::writeLevelBackup(std::string const& reason) {
         std::sort(files.begin(), files.end());
         auto drop = backup::pruneCount(files.size());
         for (std::size_t i = 0; i < drop && i < files.size(); ++i) {
-            (void)asp::fs::remove(files[i]);
+            (void)file::remove(files[i]);
         }
     }
     return true;
