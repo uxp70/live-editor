@@ -324,6 +324,11 @@ void Session::handleRoomResponse(web::WebResponse response, bool created) {
             m_passwordCode = std::move(lockedCode);
             return;
         }
+        if (code <= 0) {
+            // Never reached the relay: the code is a transport error, not HTTP.
+            fail(relayUnreachable(code));
+            return;
+        }
         switch (code) {
             case 404:
                 fail("No session with that code.");
@@ -333,9 +338,6 @@ void Session::handleRoomResponse(web::WebResponse response, bool created) {
                 break;
             case 429:
                 fail("The relay is busy, try again in a moment.");
-                break;
-            case 0:
-                fail("Could not reach the relay. Check the server URL in the mod's settings.");
                 break;
             default:
                 fail(fmt::format("The relay refused the request (HTTP {}).", response.code()));
@@ -436,9 +438,10 @@ void Session::handleRoomsResponse(web::WebResponse response) {
 
     if (!response.ok()) {
         m_rooms = {};
-        m_roomsError = response.code() == 0
-            ? "Could not reach the relay. Check the server address."
-            : fmt::format("The relay replied HTTP {}.", response.code());
+        auto code = response.code();
+        m_roomsError = code <= 0
+            ? relayUnreachable(code)
+            : fmt::format("The relay replied HTTP {}.", code);
         return;
     }
 
@@ -579,7 +582,8 @@ void Session::sendNext() {
                 return;
             }
 
-            log::warn("Live Editor: message not delivered (HTTP {}), retrying", code);
+            log::warn("Live Editor: message not delivered ({}), retrying",
+                      code <= 0 ? relayUnreachable(code) : fmt::format("HTTP {}", code));
             if (retryable) {
                 self->m_outbox.push_front(std::move(message));
             }

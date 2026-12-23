@@ -85,6 +85,13 @@ bool sameDigest(std::string digest, std::string expected) {
     return lower(std::move(digest)) == lower(std::move(expected));
 }
 
+// An answer from the network is either an HTTP status or, when nothing answered
+// at all, a transport error number that should never reach the player raw.
+std::string httpFailure(int code) {
+    return code <= 0 ? relayUnreachable(code)
+                     : fmt::format("the update check failed (HTTP {})", code);
+}
+
 void fail(std::string message) {
     state().busy = false;
     state().status = std::move(message);
@@ -205,7 +212,7 @@ void checkGithub(std::string const& relayBase) {
                 checkFeed(relayBase);
                 return;
             }
-            tryNextSource(relayBase, fmt::format("the update check failed (HTTP {})", response.code()));
+            tryNextSource(relayBase, httpFailure(response.code()));
             return;
         }
 
@@ -250,7 +257,7 @@ void checkRelay(std::string base) {
         if (!response.ok()) {
             tryNextSource(base, response.code() == 404
                 ? "the update check found no update information"
-                : fmt::format("the update check failed (HTTP {})", response.code()));
+                : httpFailure(response.code()));
             return;
         }
 
@@ -288,7 +295,7 @@ void checkFeed(std::string const& relayBase) {
         auto& s = state();
 
         if (!response.ok()) {
-            tryNextSource(relayBase, fmt::format("the update check failed (HTTP {})", response.code()));
+            tryNextSource(relayBase, httpFailure(response.code()));
             return;
         }
 
@@ -351,7 +358,9 @@ void installPackage(std::string const& base, Manifest const& manifest) {
         auto& s = state();
 
         if (!response.ok()) {
-            fail(fmt::format("the update download failed (HTTP {})", response.code()));
+            fail(response.code() <= 0
+                ? relayUnreachable(response.code())
+                : fmt::format("the update download failed (HTTP {})", response.code()));
             return;
         }
 

@@ -65,4 +65,36 @@ std::string normaliseRelayUrl(std::string raw) {
     return scheme + "://" + raw + path;
 }
 
+std::string relayUnreachable(int code) {
+    // The transport gives the same number with either sign depending on the
+    // platform; both mean the same failure.
+    int error = code < 0 ? -code : code;
+    switch (error) {
+        case 3:
+            return "That relay address is not valid.";
+        case 6:
+            // A free tunnel address dies with the tunnel or the relay, and the
+            // saved one is then a name no DNS server knows. Point at the one
+            // place that has the current address.
+            return "Relay address not found. Copy the address it prints now.";
+        case 7:
+            return "The relay refused the connection. Is Start Relay open?";
+        case 28:
+            return "The relay did not answer in time. Try again.";
+        case 35:
+        case 51:
+        case 53:
+        case 54:
+        case 58:
+        case 60:
+            return "The relay's secure connection failed. Check the address.";
+        case 52:
+            return "The relay closed the connection without an answer.";
+        case 56:
+            return "The connection to the relay broke. Try again.";
+        default:
+            return "Could not reach the relay. Check the server address.";
+    }
+}
+
 }  // namespace liveedit

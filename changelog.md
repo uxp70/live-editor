@@ -1,3 +1,18 @@
+# v1.5.1
+
+- **A failed connection says what went wrong.** When the relay could not be
+  reached at all, **Server setup -> Test** showed the raw transport number, for
+  example `The relay replied HTTP -6.` That is not an HTTP status: `-6` is the
+  connection layer saying the address name does not exist. Each number is now
+  one short sentence that fits the status line and says what to do. For `-6` it
+  reads **Relay address not found. Copy the address it prints now.** - the usual
+  cause is a free `trycloudflare` tunnel address that was saved before the relay
+  or its tunnel restarted, because that address changes every time. Other
+  numbers map to their own advice: connection refused (is Start Relay open?),
+  timeout, secure connection failed, connection broke. Hosting or joining a
+  session before the relay answers uses the same sentences, and the update
+  check no longer shows `HTTP -6` either.
+
 # v1.5.0
 
 - **The LIVE chip and the update button stopped taking over the editor.** They

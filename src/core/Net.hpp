@@ -25,4 +25,11 @@ inline constexpr int kDefaultRelayPort = 3004;
 // default port; https is left alone because it is served on 443.
 std::string normaliseRelayUrl(std::string raw);
 
+// A request that never got an HTTP answer comes back from the transport with a
+// libcurl error code in place of the status: -6 means the host name does not
+// resolve, -7 that the port refused the connection, -28 that it timed out.
+// Showing "HTTP -6" tells a player nothing, so each code becomes one short
+// sentence that fits the status line and says what to do next.
+std::string relayUnreachable(int code);
+
 }  // namespace liveedit

@@ -346,6 +346,7 @@ download. [`scripts/make-updates.py`](scripts/make-updates.py) still regenerates
 | What you see | What to do |
 | --- | --- |
 | **Could not reach the relay** | Is the relay window still open? Does **Server setup → Test** say *Relay reached*? Is the address identical on both games? |
+| **Relay address not found** | The free `trycloudflare` tunnel address changes each time the relay or its tunnel restarts, so a saved one can stop existing. Open the relay panel, press **Open to the internet** again if it is off, then **Copy address** and use **Paste** in Server setup. |
 | Works on the host PC, not on the phone | You used `127.0.0.1`. Use the LAN address (`192.168.1.20:3004`) and allow port 3004 through the firewall. |
 | **Paste** says the clipboard is empty | Copy the address again, or type it: `192.168.1.20:3004`. |
 | *No session with that code* | Codes are 5 characters, letters and numbers. The relay may have restarted, which ends all rooms. |
@@ -520,7 +521,7 @@ The protocol layer has no Geode dependency, so it is unit tested on any machine
 with a C++20 compiler:
 
 ```bash
-tests/run.sh                # 524 checks
+tests/run.sh                # 567 checks
 cd server && node test.js   # 131 checks, starts the real relay
 sh scripts/verify-release.sh  # mod.json, changelog, dist/ and README agree
 ```

@@ -572,6 +572,34 @@ static void testRelayAddress() {
     CHECK_EQ(normaliseRelayUrl("   "), std::string());
 }
 
+// A request that never reached the relay carries a libcurl error code instead of
+// an HTTP status. "The relay replied HTTP -6." told the player nothing: it is
+// what a dead tunnel address looks like on screen.
+static void testRelayFailureMessages() {
+    CHECK_EQ(relayUnreachable(-6),
+             std::string("Relay address not found. Copy the address it prints now."));
+    // The sign of the transport code is not something to rely on.
+    CHECK_EQ(relayUnreachable(6), relayUnreachable(-6));
+    CHECK(relayUnreachable(-7).find("Start Relay") != std::string::npos);
+    CHECK(relayUnreachable(-28).find("time") != std::string::npos);
+    CHECK(relayUnreachable(-3).find("not valid") != std::string::npos);
+    for (int tls : {-35, -51, -53, -54, -58, -60}) {
+        CHECK(relayUnreachable(tls).find("secure") != std::string::npos);
+    }
+    CHECK(relayUnreachable(-52).find("without an answer") != std::string::npos);
+    CHECK(relayUnreachable(-56).find("broke") != std::string::npos);
+    CHECK(relayUnreachable(-999).find("Could not reach") != std::string::npos);
+    CHECK(relayUnreachable(0).find("Could not reach") != std::string::npos);
+
+    // The Server setup status line clips at 60 characters, so every sentence
+    // has to fit without losing its ending.
+    for (int code : {-3, -5, -6, -7, -28, -35, -51, -52, -53, -54, -56, -58, -60, -999}) {
+        CHECK(relayUnreachable(code).size() <= 60);
+        char last = relayUnreachable(code).back();
+        CHECK(last == '.' || last == '?');
+    }
+}
+
 static void testWidgetPlacement() {
     using namespace liveedit::ui;
     Screen screen{480.f, 320.f};
@@ -1094,6 +1122,7 @@ int main() {
     testRoomList();
     testObjectIds();
     testRelayAddress();
+    testRelayFailureMessages();
     testWidgetPlacement();
     testWidgetPlacementRealisticEditor();
     testPanelFit();
